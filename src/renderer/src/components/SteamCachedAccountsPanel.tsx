@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type {
-  SteamCachedAccountAction, SteamCachedAccountsApi, SteamCachedAccountsError, SteamCachedAccountsSnapshot
+import {
+  isSteamCachedAccountQuickAction, type SteamCachedAccountAction, type SteamCachedAccountsApi, type SteamCachedAccountsError, type SteamCachedAccountsSnapshot
 } from '../../../shared/steam-cached-accounts'
 import { inspectStaticArtwork } from '../../../shared/artwork'
 import { isEnergySavingActive, subscribeEnergySaving } from '../energy-saving'
@@ -11,15 +11,16 @@ import './steam-account-tools.css'
 export function steamCachedAccountsError(code: unknown, t: Translate): string {
   switch (code) {
     case 'STEAM_CACHE_INVALID': return t('Steam 缓存文件无法识别，未修改账号信息', 'The Steam cache could not be read; account information was not changed')
-    case 'STEAM_CACHE_CHANGED': return t('本机账号列表已变化，请刷新后重新选择', 'The local account list changed; refresh it before choosing again')
+    case 'STEAM_CACHE_CHANGED': return t('所选账号或客户端配置已变化，请核对列表后重新选择账号', 'The selected account or client configuration changed; check the list and choose the account again')
     case 'STEAM_CACHE_BUSY': return t('上一项客户端操作尚未结束，请稍候', 'The previous client operation is still running')
-    case 'STEAM_CACHE_GAME_RUNNING': return t('请先正常退出正在运行的 Steam 游戏，再切换账号', 'Exit running Steam games normally before switching accounts')
-    case 'STEAM_CACHE_EXIT_UNCONFIRMED': return t('尚未确认 Steam 正常退出，未继续切换，也不会强制结束进程', 'Steam has not confirmed a normal exit; switching stopped without forcing the process to close')
+    case 'STEAM_CACHE_GAME_RUNNING': return t('运行中的游戏尚未安全处理，未继续切换', 'The running game has not been handled safely; switching stopped')
+    case 'STEAM_CACHE_EXIT_UNCONFIRMED': return t('尚未确认 Steam 进程已经结束，未继续写入切换设置', 'Steam processes have not been confirmed stopped; switch settings were not written')
     case 'STEAM_CACHE_LAUNCH_FAILED': return t('未能启动 Steam，请手动打开 Steam 并核对登录账号', 'Steam could not be launched; open it manually and check the selected account')
-    case 'STEAM_CACHE_WRITE_FAILED': return t('未能安全保存客户端切换设置，请刷新后核对', 'The client switch settings could not be saved safely; refresh and check again')
-    case 'STEAM_CACHE_CLIENT_CHANGED': return t('Steam 客户端位置或配置已变化，请刷新后重试', 'The Steam client location or configuration changed; refresh and try again')
+    case 'STEAM_CACHE_WRITE_FAILED': return t('未能安全保存客户端切换设置，已尝试更新列表，请核对后重试', 'The client switch settings could not be saved safely. The list was refreshed where possible; check it before retrying')
+    case 'STEAM_CACHE_CLIENT_CHANGED': return t('Steam 客户端位置或配置已变化，已尝试更新列表，请重新选择', 'The Steam client location or configuration changed. The list was refreshed where possible; choose the account again')
     case 'STEAM_CACHE_RECOVERY_REQUIRED': return t('上次切换设置未完整恢复，已停止继续切换，请保留恢复记录并在 Steam 核对或人工处理', 'The previous switch settings were not fully restored; further switching has stopped. Keep the recovery record and check Steam or resolve it manually')
-    case 'STEAM_CACHE_ACTIVITY_UNAVAILABLE': return t('无法可靠核实是否有游戏正在运行，未自动退出 Steam，请先手动核对', 'Running-game activity could not be verified reliably; Steam was not exited automatically, so check manually first')
+    case 'STEAM_CACHE_ACTIVITY_UNAVAILABLE': return t('无法可靠核实当前 Steam 客户端状态，未继续切换，请先手动核对', 'The current Steam client state could not be verified reliably; switching stopped, so check manually first')
+    case 'STEAM_CACHE_ACTION_UNAVAILABLE': return t('无法打开所选位置或完成操作', 'Could not open the selected location or complete the action')
     default: return t('暂时无法读取本机 Steam 缓存，请确认已安装 Steam 并在客户端登录过账号', 'The local Steam cache is unavailable; check that Steam is installed and an account has signed in through the client')
   }
 }
@@ -33,34 +34,59 @@ export function staticCachedAvatarDataUrl(value: unknown): string | null {
   } catch { return null }
 }
 
-export function SteamCachedAccountAvatar({ api, steamId, revision, fallback, name, active }: {
+const AVATAR_CACHE_TTL_MS = 60_000
+const AVATAR_CACHE_LIMIT = 32
+const AVATAR_CACHE_ENTRY_LIMIT = 128 * 1024
+type AvatarCache = Map<string, { url: string; expiresAt: number }>
+
+export function SteamCachedAccountAvatar({ api, steamId, revision, fallback, name, active, cache }: {
   api: SteamCachedAccountsApi; steamId: string; revision: string; fallback?: string | null; name: string; active: boolean
+  cache?: AvatarCache
 }): React.JSX.Element {
-  const [avatar, setAvatar] = useState(() => active ? staticCachedAvatarDataUrl(fallback) : null)
+  const [avatar, setAvatar] = useState<string | null>(null)
   const target = useRef<HTMLSpanElement | null>(null)
+  const key = `${revision}:${steamId}`
   useEffect(() => {
-    setAvatar(active ? staticCachedAvatarDataUrl(fallback) : null)
-    if (!active || !api.avatar || !target.current || typeof IntersectionObserver === 'undefined') return
+    setAvatar(null)
+    if (!active || !target.current) return
+    const fallbackAvatar = staticCachedAvatarDataUrl(fallback)
+    if (!api.avatar || typeof IntersectionObserver === 'undefined') { setAvatar(fallbackAvatar); return }
     let stopped = false
-    let requested = false
+    let pending = false
+    let attempted = false
     let inView = false
-    let version = 0
+    const canLoad = () => !stopped && !isEnergySavingActive() && (typeof document === 'undefined' || document.visibilityState !== 'hidden')
     const observer = new IntersectionObserver(records => {
       if (stopped) return
       inView = records.some(record => record.isIntersecting)
-      if (!inView) { version++; requested = false; setAvatar(null); return }
-      if (requested || isEnergySavingActive() || typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      requested = true
-      const requestVersion = ++version
+      if (!inView) { attempted = false; setAvatar(null); return }
+      if (!canLoad()) return
+      const cached = cache?.get(key)
+      if (cache && cached) {
+        cache.delete(key)
+        if (cached.expiresAt > Date.now()) { cache.set(key, cached); setAvatar(cached.url); return }
+      }
+      if (pending || attempted) return
+      attempted = pending = true
+      setAvatar(fallbackAvatar)
       void api.avatar!({ steamId, revision }).then(value => {
-        if (!stopped && inView && requestVersion === version && !isEnergySavingActive() && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) setAvatar(staticCachedAvatarDataUrl(value))
-      }, () => undefined)
+        if (!canLoad()) return
+        const url = staticCachedAvatarDataUrl(value)
+        if (url && cache && url.length <= AVATAR_CACHE_ENTRY_LIMIT) {
+          cache.set(key, { url, expiresAt: Date.now() + AVATAR_CACHE_TTL_MS })
+          if (cache.size > AVATAR_CACHE_LIMIT) cache.delete(cache.keys().next().value!)
+        }
+        if (inView) setAvatar(url ?? fallbackAvatar)
+      }, () => undefined).finally(() => { pending = false })
     }, { rootMargin: '0px', threshold: 0 })
     observer.observe(target.current)
     return () => { stopped = true; observer.disconnect() }
-  }, [api, steamId, revision, fallback, active])
-  return <span className="steam-account-avatar" ref={target}>{avatar
-    ? <img src={avatar} alt="" loading="lazy" decoding="async" draggable={false} referrerPolicy="no-referrer" onError={() => setAvatar(null)} />
+  }, [api, steamId, revision, fallback, active, cache, key])
+  return <span className="steam-account-avatar" ref={target}>{active && avatar
+    ? <img src={avatar} alt="" loading="lazy" decoding="async" draggable={false} referrerPolicy="no-referrer" onError={() => {
+      if (cache?.get(key)?.url === avatar) cache.delete(key)
+      setAvatar(null)
+    }} />
     : <span aria-hidden="true">{Array.from(name.trim())[0]?.toUpperCase() || 'S'}</span>}</span>
 }
 
@@ -79,6 +105,9 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
   const [avatarsActive, setAvatarsActive] = useState(() => !isEnergySavingActive() && (typeof document === 'undefined' || document.visibilityState !== 'hidden'))
   const generation = useRef(0)
   const pending = useRef(false)
+  const quickPending = useRef(new Set<string>())
+  const quickRequest = useRef(0)
+  const avatarCache = useRef<AvatarCache>(new Map())
   const apply = (value: SteamCachedAccountsSnapshot): void => {
     setSnapshot(value)
     setSelectedId(previous => value.accounts.some(account => account.steamId === previous) ? previous : value.accounts.find(account => account.mostRecent)?.steamId ?? value.accounts[0]?.steamId ?? null)
@@ -103,6 +132,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
   useEffect(() => {
     const epoch = ++generation.current
     setSnapshot(null); setError(null); setOperation(null); setMenu(null); setNoteEditor(null); setNotice(null); pending.current = false
+    quickPending.current.clear()
     if (visible) {
       pending.current = true; setOperation('refresh')
       void api.state().then(value => {
@@ -112,33 +142,80 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     }
     return () => { generation.current++ }
   }, [api, visible])
-  const busy = operation !== null || snapshot?.busy === true || snapshot?.status === 'switching'
+  useEffect(() => {
+    if (!visible || operation !== null || (error !== null && error !== 'STEAM_CACHE_BUSY') || !(snapshot?.busy || snapshot?.status === 'switching')) return
+    const epoch = generation.current
+    const timer = setTimeout(() => {
+      if (epoch !== generation.current || pending.current) return
+      pending.current = true; setOperation('refresh')
+      void api.state().then(value => {
+        if (epoch === generation.current) {
+          apply(value)
+          if (!value.busy && value.status !== 'switching') setError(previous => previous === 'STEAM_CACHE_BUSY' ? null : previous)
+        }
+      }, () => { if (epoch === generation.current) setError('unavailable') })
+        .finally(() => { if (epoch === generation.current) { pending.current = false; setOperation(null) } })
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [api, visible, operation, error, snapshot?.busy, snapshot?.status])
+  const busy = operation !== null || snapshot?.busy === true || snapshot?.status === 'switching' || snapshot?.error === 'STEAM_CACHE_RECOVERY_REQUIRED'
   const run = async (steamId?: string, mode?: 'online' | 'offline'): Promise<void> => {
     if (!visible || pending.current || steamId && (busy || !snapshot?.revision || !snapshot.accounts.some(account => account.steamId === steamId))) return
     const epoch = generation.current
     pending.current = true; setOperation(steamId ? 'switch' : 'refresh'); setError(null); setNotice(null); setMenu(null)
+    let refreshed = false
     try {
       const value = steamId ? await api.switchAccount({ steamId, revision: snapshot!.revision, ...(mode ? { mode } : {}) }) : await api.state()
-      if (epoch === generation.current) apply(value)
+      if (epoch === generation.current) {
+        if (steamId && (value.busy || value.status === 'switching' || !value.revision)) {
+          refreshed = true
+          const current = await api.state()
+          if (epoch === generation.current) apply(current)
+        } else apply(value)
+      }
     } catch (failure) {
       const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : null
-      if (epoch === generation.current) setError(typeof code === 'string' ? code as SteamCachedAccountsError : 'unavailable')
+      if (epoch === generation.current) {
+        if (steamId && !refreshed) {
+          try { const value = await api.state(); if (epoch === generation.current) apply(value) } catch { /* A refresh failure must not hide the original switch error. */ }
+        }
+        if (epoch === generation.current) setError(typeof code === 'string' ? code as SteamCachedAccountsError : 'unavailable')
+      }
     } finally {
       if (epoch === generation.current) { pending.current = false; setOperation(null) }
     }
   }
   const action = async (kind: SteamCachedAccountAction['action'], steamId: string, note?: string): Promise<void> => {
-    if (!visible || pending.current || busy || !api.action || !snapshot?.accounts.some(account => account.steamId === steamId)) return
+    if (!visible || !api.action || !snapshot?.revision || !snapshot.accounts.some(account => account.steamId === steamId)) return
     const epoch = generation.current
+    if (isSteamCachedAccountQuickAction(kind)) {
+      const key = `${kind}:${steamId}`
+      if (quickPending.current.has(key)) return
+      const request = ++quickRequest.current
+      quickPending.current.add(key)
+      setMenu(null); setError(null); setNotice(null)
+      try {
+        const result = await api.action({ steamId, revision: snapshot.revision, action: kind })
+        if (epoch !== generation.current || request !== quickRequest.current || !result.performed) return
+        setNotice(kind === 'userdata' ? t('已打开 userdata 文件夹', 'Opened the userdata folder')
+          : kind === 'profile' ? t('已请求打开 Steam 个人资料', 'Requested to open the Steam profile')
+            : t('已复制所选账号资料', 'Selected account information copied'))
+      } catch (failure) {
+        if (epoch !== generation.current || request !== quickRequest.current) return
+        const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : null
+        setError(typeof code === 'string' ? code as SteamCachedAccountsError : 'unavailable')
+      } finally { if (epoch === generation.current) quickPending.current.delete(key) }
+      return
+    }
+    if (pending.current || busy) return
     pending.current = true; setOperation('action'); setError(null); setNotice(null); setMenu(null)
     try {
       const result = await api.action({ steamId, revision: snapshot.revision, action: kind, ...(kind === 'note' ? { note: note ?? '' } : {}) })
       if (epoch === generation.current) {
-        apply(result.state)
+        if (result.state) apply(result.state)
         if (result.performed) {
           setNotice(kind === 'hide' ? t('已从工具箱列表隐藏，未删除 Steam 登录缓存或 userdata', 'Hidden from the toolbox list; Steam login cache and userdata were not deleted')
-            : kind === 'note' ? t('本地备注已保存', 'Local note saved') : kind.startsWith('copy-') ? t('已复制所选账号资料', 'Selected account information copied')
-              : kind === 'shortcut' ? t('快捷方式已创建', 'Shortcut created') : t('已请求打开所选位置', 'The selected destination was requested'))
+            : kind === 'note' ? t('本地备注已保存', 'Local note saved') : t('快捷方式已创建', 'Shortcut created'))
           if (kind === 'note') setNoteEditor(null)
         }
       }
@@ -163,7 +240,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     setMenu({ steamId, x: Math.max(8, Math.min(x, width - 250)), y: Math.max(8, Math.min(y, height - 430)) })
   }
   const menuAccount = snapshot?.accounts.find(account => account.steamId === menu?.steamId)
-  const shownError = error ?? snapshot?.error
+  const shownError = snapshot?.error === 'STEAM_CACHE_RECOVERY_REQUIRED' ? snapshot.error : error ?? snapshot?.error
   return <section className="game-status-panel steam-cached-accounts-panel" hidden={!visible} aria-label={t('Steam 客户端缓存账号', 'Steam client cached accounts')}>
     <header className="game-status-heading"><div><span className="game-status-eyebrow">STEAM CLIENT</span>
       <h2>{t('客户端账号切换', 'Client account switching')}</h2>
@@ -174,27 +251,35 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
         <p>{t('这里不会切换工具箱当前账号，也不会导入或复制账号密码', 'This does not change the current toolbox account or import or copy account passwords')}</p></div>
         <button disabled={operation !== null || !visible} onClick={() => void run()}>{operation === 'refresh' ? t('正在读取…', 'Reading…') : t('刷新列表', 'Refresh list')}</button>
       </div>
-      <details className="game-status-notice info steam-account-switch-help"><summary><strong>{t('切换前需要正常退出 Steam', 'Steam must exit normally before switching')}</strong>{' · '}{t('缓存失效时仍需验证', 'Expired cache still requires verification')}</summary>
-        <p>{t('点击切换后，在系统确认窗口中核对目标账号。工具箱只请求 Steam 正常退出，不强制结束游戏或 Steam', 'After clicking Switch, review the target account in the native confirmation window. The toolbox requests a normal Steam exit without force-closing games or Steam')}</p>
+      <div className="game-status-notice info steam-account-switch-help">
+        <strong>{t('双击账号直接强制切换，不再弹出确认窗口', 'Double-click an account to switch immediately without a confirmation dialog')}</strong>
+        <p>{t('将强制结束当前 Steam 客户端及其网页辅助进程，可能中断游戏连接或丢失未保存的客户端状态；不会结束游戏进程', 'Steam and its web helper processes will be force-closed. Game connections or unsaved client state may be lost; game processes are not terminated')}</p>
         <p>{t('即使账号显示已记住，登录缓存缺失或失效时，Steam 仍可能要求密码或 Steam 令牌验证', 'Even remembered accounts may need a password or Steam Guard verification when the login cache is missing or expired')}</p>
-      </details>
+      </div>
       {snapshot && <p className="game-status-live-meta">{snapshot.steamRunning ? t('检测到 Steam 正在运行', 'Steam is currently running') : t('未检测到运行中的 Steam', 'No running Steam client detected')}{' · '}{t(`${snapshot.accounts.length} 个本机账号`, `${snapshot.accounts.length} local accounts`)}</p>}
       {snapshot?.status === 'awaiting-login' && <p className="game-status-notice info" role="status">{t('已请求启动 Steam，请在客户端核对账号并完成可能出现的验证；这不代表已登录成功', 'Steam was asked to launch; check the account and complete any verification in the client. This does not confirm a successful sign-in')}</p>}
       {snapshot?.status === 'cancelled' && <p className="game-status-notice info" role="status">{t('已取消本次切换', 'This switch was cancelled')}</p>}
       {shownError && <p className="game-status-notice error" role="alert">{steamCachedAccountsError(shownError, t)}</p>}
       {notice && <p className="game-status-notice success" role="status">{notice}</p>}
       {Boolean(snapshot?.hiddenCount) && api.restoreHidden && <div className="game-status-actions"><button disabled={operation !== null || !visible} onClick={() => void restore()}>{t(`显示已隐藏账号（${snapshot!.hiddenCount}）`, `Show hidden accounts (${snapshot!.hiddenCount})`)}</button></div>}
-      <p className="game-status-help">{t('单击卡片只选择账号；通过“切换”或右键菜单执行操作。头像仅使用本机缓存的静态图片，不加载动画头像框', 'Clicking a card only selects it; use Switch or its context menu to act. Avatars use static local cache images only, without animated avatar frames')}</p>
+      <p className="game-status-help">{t('单击选择，双击头像或名称切换；也可使用“切换”按钮或右键菜单。切换后列表自动更新，无需手动刷新。头像仅使用本机缓存的静态图片', 'Click to select; double-click the avatar or name to switch, or use Switch or the context menu. The list updates after switching without a manual refresh. Avatars use static local cache images only')}</p>
       {snapshot && snapshot.accounts.length > 0 ? <div className="steam-account-grid" aria-label={t('本机账号卡片', 'Local account cards')}>
         {snapshot.accounts.map(account => <article key={account.steamId} className={`steam-account-card${selectedId === account.steamId ? ' selected' : ''}`}
           onContextMenu={event => { event.preventDefault(); showMenu(account.steamId, event.clientX, event.clientY) }}>
           <button className="steam-account-select" aria-pressed={selectedId === account.steamId} aria-label={t(`选择账号 ${account.accountName || account.displayName}`, `Select account ${account.accountName || account.displayName}`)}
-            onClick={() => { setSelectedId(account.steamId); setMenu(null) }}>
-            <SteamCachedAccountAvatar api={api} steamId={account.steamId} revision={snapshot.revision} fallback={account.avatarDataUrl} name={account.displayName || account.accountName} active={visible && avatarsActive} />
+            onClick={() => { setSelectedId(account.steamId); setMenu(null) }} onDoubleClick={event => { if (event.button === 0) void run(account.steamId) }}>
+            <SteamCachedAccountAvatar key={snapshot.revision} api={api} steamId={account.steamId} revision={snapshot.revision} fallback={account.avatarDataUrl} name={account.displayName || account.accountName} active={visible && avatarsActive} cache={avatarCache.current} />
             <span className="steam-account-name" title={account.note || account.displayName || account.accountName}>{account.note || account.displayName || account.accountName}</span>
             <small className="steam-account-login">{account.accountName}</small>
           </button>
-          <div className="steam-account-card-details"><code className="steam-account-id">{account.steamId}</code>
+          <div className="steam-account-card-details"><div className="steam-account-quick-actions">
+            {api.action ? <>
+              <button type="button" className="steam-account-quick" aria-label={t(`复制 ${account.accountName} 的 SteamID64`, `Copy SteamID64 for ${account.accountName}`)}
+                title={t('点击复制 SteamID64', 'Click to copy SteamID64')} disabled={!visible || !snapshot.revision} onClick={() => void action('copy-id', account.steamId)}><code className="steam-account-id">{account.steamId}</code></button>
+              <button type="button" className="steam-account-quick" aria-label={t(`打开 ${account.accountName} 的 userdata`, `Open userdata for ${account.accountName}`)}
+                disabled={!visible || !snapshot.revision} onClick={() => void action('userdata', account.steamId)}>userdata</button>
+            </> : <code className="steam-account-id">{account.steamId}</code>}
+          </div>
             <span>{account.remembered ? t('已记住账号', 'Account remembered') : t('可能需要验证', 'Verification may be needed')}</span>
             {account.lastLoginAt && Number.isFinite(Date.parse(account.lastLoginAt)) && <time dateTime={account.lastLoginAt}>{new Date(account.lastLoginAt).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN')}</time>}
             {account.mostRecent && <strong>{t('上次使用', 'Most recently used')}</strong>}</div>
@@ -208,16 +293,18 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     </section>
     {menu && menuAccount && <div className="steam-account-context-menu" role="menu" aria-label={t('账号操作菜单', 'Account actions menu')} style={{ left: menu.x, top: menu.y }}>
       <strong>{menuAccount.note || menuAccount.displayName || menuAccount.accountName}</strong>
+      {api.action && <>
+        <button role="menuitem" onClick={() => void action('copy-id', menuAccount.steamId)}>{t('复制 SteamID64', 'Copy SteamID64')}</button>
+        <button role="menuitem" onClick={() => void action('userdata', menuAccount.steamId)}>{t('打开 userdata', 'Open userdata')}</button>
+      </>}
       <details><summary>{t('启动方式', 'Launch mode')}</summary><button role="menuitem" onClick={() => void run(menuAccount.steamId, 'online')}>{t('在线方式启动', 'Start in online mode')}</button>
         <button role="menuitem" onClick={() => void run(menuAccount.steamId, 'offline')}>{t('离线方式启动', 'Start in offline mode')}</button></details>
       {api.action && <><details><summary>{t('复制账号资料', 'Copy account information')}</summary>
-        <button role="menuitem" onClick={() => void action('copy-id', menuAccount.steamId)}>{t('复制 SteamID', 'Copy SteamID')}</button>
         <button role="menuitem" onClick={() => void action('copy-login', menuAccount.steamId)}>{t('复制登录账号', 'Copy login name')}</button>
         <button role="menuitem" onClick={() => void action('copy-name', menuAccount.steamId)}>{t('复制显示名称', 'Copy display name')}</button></details>
         <button role="menuitem" onClick={() => void action('profile', menuAccount.steamId)}>{t('打开 Steam 个人资料', 'Open Steam profile')}</button>
         <button role="menuitem" onClick={() => { setNoteEditor({ steamId: menuAccount.steamId, value: menuAccount.note || '' }); setMenu(null) }}>{t('修改本地备注', 'Edit local note')}</button>
         <button role="menuitem" onClick={() => void action('shortcut', menuAccount.steamId)}>{t('创建切换快捷方式', 'Create switch shortcut')}</button>
-        <button role="menuitem" onClick={() => void action('userdata', menuAccount.steamId)}>{t('打开 userdata', 'Open userdata')}</button>
         <button className="danger-text" role="menuitem" onClick={() => void action('hide', menuAccount.steamId)}>{t('从工具箱隐藏', 'Hide from toolbox')}</button></>}
     </div>}
     {noteEditor && <div className="modal-backdrop"><section className="modal steam-account-note-dialog" role="dialog" aria-modal="true" aria-label={t('修改本地备注', 'Edit local note')}>

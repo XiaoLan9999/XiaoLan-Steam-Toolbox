@@ -6,6 +6,8 @@ import { isAbsolute, relative, resolve, sep, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 import { DomainError } from '../shared/domain'
+import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
+import type { SteamCompatibilityLaunchProfile } from '../shared/steam-compatibility'
 
 const CLIENT_HASH = '253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc'
 const STEAM_ID_BASE = 76_561_197_960_265_728n
@@ -23,6 +25,7 @@ const safeCode = (value: unknown): value is string => typeof value === 'string' 
 const individual = (value: unknown): value is string => typeof value === 'string' && /^\d{17}$/.test(value) && BigInt(value) > STEAM_ID_BASE && BigInt(value) <= STEAM_ID_BASE + 0xffffffffn
 
 export interface ScreenshotApiContext {
+  compatibility?: SteamCompatibilityLaunchProfile
   steamExe: string
   clientDll: string
   clientSha256: string
@@ -36,6 +39,7 @@ export interface ScreenshotApiContext {
 
 type FileStat = Pick<Stats, 'isFile' | 'isDirectory' | 'isSymbolicLink' | 'dev' | 'ino' | 'size' | 'mtimeMs'>
 export interface ScreenshotApiDiscoveryDependencies {
+  resolveCompatibility?: SteamCompatibilityResolver
   platform: NodeJS.Platform
   arch: string
   ownerPid: number
@@ -97,8 +101,11 @@ $running=@(foreach($key in $keys){$item=Get-ItemProperty -LiteralPath $key.PSPat
     const pe = bytes.length >= 64 ? bytes.readUInt32LE(60) : bytes.length
     if (bytes.length !== before.size || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
       bytes.length < 256 || bytes.readUInt16LE(0) !== 0x5a4d || pe < 64 || pe > bytes.length - 26 || bytes.readUInt32LE(pe) !== 0x4550 ||
-      bytes.readUInt16LE(pe + 4) !== 0x8664 || bytes.readUInt16LE(pe + 24) !== 0x20b || deps.digest(bytes) !== CLIENT_HASH) throw unavailable()
-    return { steamExe, clientDll, clientSha256: CLIENT_HASH, steamPid: state.steamPid, steamStartTicks: state.steamStartTicks,
+      bytes.readUInt16LE(pe + 4) !== 0x8664 || bytes.readUInt16LE(pe + 24) !== 0x20b) throw unavailable()
+    const clientSha256 = deps.digest(bytes)
+    const compatibility = await deps.resolveCompatibility?.(clientSha256, 'screenshots')
+    if (deps.resolveCompatibility ? !compatibility : clientSha256 !== CLIENT_HASH) throw unavailable()
+    return { ...(compatibility ? { compatibility } : {}), steamExe, clientDll, clientSha256, steamPid: state.steamPid, steamStartTicks: state.steamStartTicks,
       steamId: String(STEAM_ID_BASE + BigInt(userId)), appId: Number(appText), ownerPid: deps.ownerPid, ownerStartTicks: state.ownerStartTicks }
   } catch { throw unavailable() }
 }
@@ -119,6 +126,8 @@ interface Session {
   killTimer?: ReturnType<typeof setTimeout>; retireTimer?: ReturnType<typeof setTimeout>
 }
 export interface ScreenshotApiHostOptions {
+  resolveCompatibility?: SteamCompatibilityResolver
+  isCompatibilityRevoked?(sha256: string): boolean
   workerPath(): string
   spawn?(worker: string, args: string[]): ChildProcessWithoutNullStreams
   readyTimeoutMs?: number
@@ -154,8 +163,10 @@ export class ScreenshotApiHost {
       await stopping
       if (!context || !pid(context.steamPid) || !pid(context.ownerPid) || context.steamPid === context.ownerPid || !ticks(context.steamStartTicks) || !ticks(context.ownerStartTicks) ||
         !individual(context.steamId) || !Number.isInteger(context.appId) || context.appId <= 0 || context.appId > 0xffffff || context.appId === 480 ||
-        context.clientSha256 !== CLIENT_HASH || !win32.isAbsolute(context.clientDll) || !win32.isAbsolute(context.steamExe) ||
+        !/^[a-f0-9]{64}$/.test(context.clientSha256) || !win32.isAbsolute(context.clientDll) || !win32.isAbsolute(context.steamExe) ||
         !samePath(win32.dirname(context.clientDll), win32.dirname(context.steamExe)) || win32.basename(context.clientDll).toLowerCase() !== 'steamclient64.dll' || win32.basename(context.steamExe).toLowerCase() !== 'steam.exe') throw unavailable()
+      const compatibility = this.options.resolveCompatibility ? await this.options.resolveCompatibility(context.clientSha256, 'screenshots') : context.compatibility
+      if (this.options.resolveCompatibility ? !compatibility : !compatibility && context.clientSha256 !== CLIENT_HASH) throw unavailable()
       const worker = await this.regular(this.options.workerPath(), false)
       const workerInfo = await lstat(worker)
       if (workerInfo.size < 256 || workerInfo.size > 2 * 1024 * 1024) throw unavailable()
@@ -163,6 +174,7 @@ export class ScreenshotApiHost {
       if (revision !== this.revision) throw unavailable()
       const args = [context.clientDll, context.clientSha256, String(context.steamPid), context.steamStartTicks, String(context.appId),
         context.steamId, String(context.ownerPid), context.ownerStartTicks, root]
+      args.push(...steamCompatibilityArguments(compatibility))
       const child = (this.options.spawn ?? ((executable, values) => spawnProcess(executable, values, { windowsHide: true, stdio: 'pipe', shell: false })))(worker, args)
       let resolveReady!: () => void, rejectReady!: (error: DomainError) => void
       const ready = new Promise<void>((done, fail) => { resolveReady = done; rejectReady = fail })
@@ -282,6 +294,7 @@ export class ScreenshotApiHost {
     if (this.adding || this.starting) throw new DomainError('SCREENSHOT_LIVE_BUSY', '截图接口正在处理另一张图片')
     const session = this.session
     if (!session?.ready || session.closed || session.closing) throw unavailable()
+    if (this.options.isCompatibilityRevoked?.(session.context.clientSha256)) { this.fault(session, 'PROFILE_REVOKED'); throw unavailable() }
     this.adding = true
     try {
       if (!image || typeof image.path !== 'string' || image.path.length > 4096 || typeof image.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(image.sha256) ||
@@ -291,6 +304,7 @@ export class ScreenshotApiHost {
       if (!inside || inside.startsWith(`..${sep}`) || inside === '..' || isAbsolute(inside) || !path.toLowerCase().endsWith('.jpg')) throw unavailable()
       const file = await lstat(path)
       if (file.size <= 4 || file.size > 32 * 1024 * 1024 || this.session !== session || session.closing || session.closed || session.pending) throw unavailable()
+      if (this.options.isCompatibilityRevoked?.(session.context.clientSha256)) { this.fault(session, 'PROFILE_REVOKED'); throw unavailable() }
       const id = `add_${++this.sequence}`
       const frame = JSON.stringify({ v: 1, requestId: id, op: 'add', path, width: image.width, height: image.height, sha256: image.sha256 })
       if (Buffer.byteLength(frame) > 8_192) throw unavailable()

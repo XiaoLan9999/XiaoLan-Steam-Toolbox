@@ -14,6 +14,7 @@ import type { LocalAppSimulationAction, LocalAppSimulationErrorCode, LocalAppSim
 import { readLocalAppMetadata } from './local-app-simulation-metadata'
 import { readLocalAppSimulationContext, readLocalAppSimulationMonitorContext, sameLocalAppSteam, validLocalAppContext, type LocalAppSimulationContext } from './local-app-simulation-context'
 import type { LocalAppDiagnosticEvent, LocalAppDiagnosticReason } from '../shared/local-app-diagnostics'
+import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
 
 const messages: Record<LocalAppSimulationErrorCode, string> = {
   LOCAL_APP_CONTEXT_CHANGED: '工具箱账号、本机 Steam 或模拟任务已变化，已停止旧操作。',
@@ -24,7 +25,7 @@ const messages: Record<LocalAppSimulationErrorCode, string> = {
   LOCAL_APP_METADATA_UNAVAILABLE: '暂时无法读取官方游戏信息，请重试。',
   LOCAL_APP_TEMPLATE_UNAVAILABLE: '尚未取得该游戏的官方状态模板。可重试读取，或显式选择实验性手动模式尝试公开字段。',
   LOCAL_APP_WORKER_UNAVAILABLE: '本机模拟组件缺失或不可用，请检查工具箱文件是否完整。',
-  LOCAL_APP_PROFILE_UNSUPPORTED: '当前 Steam 客户端版本尚未适配，已拒绝使用不匹配的接口。请更新工具箱；这不是目标游戏未安装。',
+  LOCAL_APP_PROFILE_UNSUPPORTED: '尚未取得与当前 Steam 匹配的已验证兼容配置，未调用不匹配接口。已尝试自动获取，可在设置中检查兼容配置；这不是目标游戏未安装。',
   LOCAL_APP_NOT_LICENSED: '当前 Steam 会话未确认此 AppID 的可用许可。请核对账号游戏许可；模拟无需先下载或安装目标游戏。',
   LOCAL_APP_INIT_FAILED: '本机 Steam 接口初始化失败。请确认 Steam 已正常运行并登录；未自动改用个人 CM 登录。',
   LOCAL_APP_IDENTITY_MISMATCH: '本机 Steam 返回的账号身份与工具箱所选账号不同，未继续模拟。',
@@ -71,9 +72,12 @@ export interface LocalAppHostBrokerOptions {
   retireTimeoutMs?: number
   now?(): number
   onDiagnostic?(event: LocalAppDiagnosticEvent): void
+  resolveCompatibility?: SteamCompatibilityResolver
+  isCompatibilityRevoked?(sha256: string): boolean
 }
 interface Pending { op: string; keys: string[]; promise: Promise<Record<string, unknown>>; resolve(value: Record<string, unknown>): void; reject(error: DomainError): void; timer: ReturnType<typeof setTimeout> }
 interface Session {
+  clientSha256: string
   child: ChildProcessWithoutNullStreams
   pending: Map<string, Pending>
   decoder: StringDecoder
@@ -265,6 +269,9 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
     const heartbeat = [...session.pending.values()].find(pending => pending.op === 'pong')
     if (heartbeat) await heartbeat.promise.catch(noop)
     if (this.session !== session || session.closing || !permitted()) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+    if (this.options.isCompatibilityRevoked?.(session.clientSha256)) {
+      const error = failure('LOCAL_APP_PROFILE_UNSUPPORTED'); this.fault(session, error); throw error
+    }
     if (session.pending.size) throw failure('LOCAL_APP_BUSY')
     const requestId = String(++this.sequence)
     const frame = JSON.stringify({ v: 1, requestId, op, ...(changes ? { changes } : {}), ...(language ? { language } : {}) })
@@ -286,10 +293,14 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
       const binding = await (this.options.discover ?? (value => localAppHostBinding(value, this.options.getWorkerPath)))(context)
       if (!permitted() || this.version !== version) throw failure('LOCAL_APP_CONTEXT_CHANGED')
       if (!binding || !isAbsolute(binding.worker) || !isAbsolute(binding.clientDll) || !/^[a-f0-9]{64}$/.test(binding.clientSha256)) throw failure('LOCAL_APP_WORKER_UNAVAILABLE')
+      const compatibility = await this.options.resolveCompatibility?.(binding.clientSha256, 'presence')
+      if (this.options.resolveCompatibility && !compatibility) throw failure('LOCAL_APP_PROFILE_UNSUPPORTED')
+      if (!permitted() || this.version !== version) throw failure('LOCAL_APP_CONTEXT_CHANGED')
       const args = ['--client-dll', binding.clientDll, '--client-sha256', binding.clientSha256, '--app-id', String(appId), '--steam-id', context.steamId, '--owner-pid', String(context.ownerPid), '--owner-start', context.ownerStartTicks, '--steam-pid', String(context.steamPid), '--steam-start', context.steamStartTicks]
+      args.push(...steamCompatibilityArguments(compatibility))
       const child = (this.options.spawn ?? ((worker, values) => spawn(worker, values, { windowsHide: true, stdio: 'pipe' })))(binding.worker, args)
       const startedAt = this.now()
-      const session: Session = { child, pending: new Map(), decoder: new StringDecoder('utf8'), buffer: '', noise: 0,
+      const session: Session = { clientSha256: binding.clientSha256, child, pending: new Map(), decoder: new StringDecoder('utf8'), buffer: '', noise: 0,
         noiseSamples: [], noiseHead: 0, noiseClock: startedAt, startedAt, closing: false, closed: false, ready: false, lease: null }
       this.session = session
       this.diagnostic(session, { stage: 'worker-started' })
@@ -350,6 +361,8 @@ export interface LocalAppSimulationServiceOptions {
   pollIntervalMs?: number
   monitorRetryLimit?: number
   onDiagnostic?(event: LocalAppDiagnosticEvent): void
+  resolveCompatibility?: SteamCompatibilityResolver
+  isCompatibilityRevoked?(sha256: string): boolean
 }
 export const LOCAL_APP_MONITOR_RETRY_LIMIT = 2
 export const LOCAL_APP_MONITOR_INTERVAL_MS = 15_000
@@ -372,7 +385,7 @@ export class LocalAppSimulationService {
   constructor(private readonly options: LocalAppSimulationServiceOptions) {
     this.value = this.empty()
     this.host = options.host ?? new LocalAppHostBroker({ getWorkerPath: options.getWorkerPath,
-      onDiagnostic: event => this.diagnostic(event) })
+      onDiagnostic: event => this.diagnostic(event), resolveCompatibility: options.resolveCompatibility, isCompatibilityRevoked: options.isCompatibilityRevoked })
     this.host.onExit?.(error => {
       this.hostError = safeError(error)
       if (this.value.status !== 'running') return

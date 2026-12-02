@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { localizeMessage } from '../../../shared/localization'
 import type { BatchDeliveryPage, BatchSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
+import { formatBatchDateTime } from '../batch-date-format'
 import { unwrap } from '../ui'
 import './composer-error-log.css'
 
@@ -91,10 +92,6 @@ export function ComposerErrorLog({ batch, enabled = false }: {
   const offset = current?.offset ?? 0
   const page = current?.page
   const hasNewErrors = Boolean(current?.page && batch.failedCount > current.loadedFailureCount)
-  const displayTime = (value: string | null): string => value && Number.isFinite(Date.parse(value))
-    ? new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-    }).format(new Date(value)) : t('未记录', 'Not recorded')
   return <section className="composer-error-log" aria-label={t('失败与跳过记录', 'Failure and skipped-recipient log')}>
     <div className="composer-error-log-heading">
       <h4>{t('失败与跳过记录', 'Failure and skipped-recipient log')}</h4>
@@ -111,7 +108,8 @@ export function ComposerErrorLog({ batch, enabled = false }: {
         : page && page.items.length > 0 ? <ol className="composer-error-log-list" start={offset + 1}>{page.items.map(item => <li key={item.id}>
           <strong dir="auto">{item.friendName.trim() || t('未记录好友名称', 'Friend name not recorded')}</strong>
           <span>SteamID: <bdi>{item.friendSteamId}</bdi></span>
-          <span>{t('记录时间', 'Recorded time')}: {displayTime(batch.activity?.recent.find(record => record.deliveryId === item.id)?.recordedAt ?? item.sentAt)}</span>
+          <span>{t('记录时间', 'Recorded time')}: {formatBatchDateTime(batch.activity?.recent.find(record => record.deliveryId === item.id)?.recordedAt ?? item.sentAt, language)
+            ?? t('未记录', 'Not recorded')}</span>
           <p dir="auto">{item.error ? localizeMessage(item.error, language) : t('未记录具体原因，请查看任务明细',
             'No specific reason was saved. Check task details')}</p>
         </li>)}</ol> : <p>{t('这一页没有失败或跳过记录', 'No failed or skipped recipients on this page')}</p>}

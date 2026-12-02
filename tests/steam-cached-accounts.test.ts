@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DomainError } from '../src/shared/domain'
 import { parseSteamCachedAccounts, selectSteamCachedAccount, skipSteamAccountChooser, SteamCachedAccountsService } from '../src/main/steam-cached-accounts'
 import { steamCachedRegistryScript, steamCachedActivityScript } from '../src/main/steam-cached-accounts-runtime'
+import { runSteamCachedAccountQuickAction } from '../src/main/steam-cached-account-quick-actions'
 
 const A = '76561198000000001', B = '76561198000000002'
 const source = `// retain comment\n"users" {\n "${A}" { "AccountName" "fixture_one" "PersonaName" "Synthetic One" "RememberPassword" "0" "mostrecent" "1" "AutoLogin" "1" "Timestamp" "1700000000" "untouched" "fixture-marker" }\n "${B}" { "AccountName" "fixture_two" "PersonaName" "Synthetic Two" "RememberPassword" "1" "AllowAutoLogin" "0" "WantsOfflineMode" "1" }\n}`
@@ -80,10 +81,42 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(await readFile(f.file, 'utf8')).toBe(source)
     expect(f.runtime.requestShutdown).not.toHaveBeenCalled(); expect(f.writeAuto).not.toHaveBeenCalled(); expect(f.launch).not.toHaveBeenCalled()
   })
-  it('requires native confirmation and leaves everything unchanged when cancelled', async () => {
+  it('copies SteamID64 and opens only the selected folder without rereading the Steam cache', async () => {
+    const f = await fixture()
+    const steamPath = vi.spyOn(f.options, 'getSteamPath').mockRejectedValue(new Error('Must not look up Steam again'))
+    const folder = join(f.root, 'userdata', '39734274')
+    await mkdir(folder, { recursive: true })
+    const copy = vi.fn(), openDirectory = vi.fn(async () => ''), openProfile = vi.fn(async () => {})
+    const options = { accounts: f.service, copy, openDirectory, openProfile }
+    const target = { steamId: B, revision: f.initial.revision }
+    expect(await runSteamCachedAccountQuickAction({ ...target, action: 'copy-id' }, 'copy-id', options)).toEqual({ performed: true })
+    expect(await runSteamCachedAccountQuickAction({ ...target, action: 'userdata' }, 'userdata', options)).toEqual({ performed: true })
+    expect(copy).toHaveBeenCalledExactlyOnceWith(B)
+    expect(openDirectory).toHaveBeenCalledExactlyOnceWith(folder)
+    expect(steamPath).not.toHaveBeenCalled()
+    expect(f.runtime.isRunning).toHaveBeenCalledOnce() // Initial list only.
+    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
+    expect(f.writeAuto).not.toHaveBeenCalled()
+    expect(openProfile).not.toHaveBeenCalled()
+  })
+  it('does not invoke clipboard or shell for a stale or unknown account and reports a missing folder', async () => {
+    const f = await fixture()
+    const copy = vi.fn(), openDirectory = vi.fn(async () => ''), openProfile = vi.fn(async () => {})
+    const options = { accounts: f.service, copy, openDirectory, openProfile }
+    await expect(runSteamCachedAccountQuickAction({ steamId: A, revision: 'stale', action: 'copy-id' }, 'copy-id', options))
+      .rejects.toMatchObject({ code: 'STEAM_CACHE_CHANGED' })
+    await expect(runSteamCachedAccountQuickAction({ steamId: '76561198000000005', revision: f.initial.revision, action: 'userdata' }, 'userdata', options))
+      .rejects.toMatchObject({ code: 'STEAM_CACHE_CHANGED' })
+    await expect(runSteamCachedAccountQuickAction({ steamId: B, revision: f.initial.revision, action: 'userdata' }, 'userdata', options))
+      .rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+    expect(copy).not.toHaveBeenCalled()
+    expect(openDirectory).not.toHaveBeenCalled()
+    expect(openProfile).not.toHaveBeenCalled()
+  })
+  it('switches directly without calling the legacy confirmation callback', async () => {
     const f = await fixture(); f.confirm.mockResolvedValue(false)
-    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('cancelled')
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled(); expect(await readFile(f.file, 'utf8')).toBe(source)
+    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('awaiting-login')
+    expect(f.confirm).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).toHaveBeenCalledOnce()
   })
   it.each([true, false])('selects with Steam initially running=%s, and reports only awaiting-login after launch', async running => {
     const f = await fixture(running)
@@ -140,13 +173,36 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     const fresh = new SteamCachedAccountsService(f.options)
     expect((await fresh.state()).error).toBe('STEAM_CACHE_RECOVERY_REQUIRED')
   })
-  it('blocks shutdown on unknown activity evidence', async () => {
+  it('does not perform the old activity scan in forced account-switch mode', async () => {
     const f = await fixture()
     const activity = vi.fn(async () => { throw new DomainError('STEAM_CACHE_ACTIVITY_UNAVAILABLE', 'fixture') })
     const guarded = new SteamCachedAccountsService({ ...f.options, assertGamesIdle: activity })
     const state = await guarded.state()
-    expect((await guarded.switchAccount({ steamId: B, revision: state.revision })).error).toBe('STEAM_CACHE_ACTIVITY_UNAVAILABLE')
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled(); expect(f.confirm).not.toHaveBeenCalled()
+    expect((await guarded.switchAccount({ steamId: B, revision: state.revision })).status).toBe('awaiting-login')
+    expect(activity).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).toHaveBeenCalledOnce(); expect(f.confirm).not.toHaveBeenCalled()
+  })
+  it('returns a fresh usable revision for consecutive switches without a manual refresh', async () => {
+    const f = await fixture()
+    const one = await f.service.switchAccount({ steamId: B, revision: f.initial.revision })
+    expect(one).toMatchObject({ busy: false, status: 'awaiting-login' })
+    expect(one.revision).toHaveLength(64)
+    const two = await f.service.switchAccount({ steamId: A, revision: one.revision })
+    expect(two.status).toBe('awaiting-login'); expect(f.auto()).toBe('fixture_one')
+    expect(f.runtime.requestShutdown).toHaveBeenCalledTimes(2)
+  })
+  it('re-reads legitimate Steam metadata updates while keeping the selected account identity bound', async () => {
+    const f = await fixture()
+    await writeFile(f.file, source.replace('1700000000', '1800000000').replace('Synthetic Two', 'New nickname'))
+    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('awaiting-login')
+    expect(f.auto()).toBe('fixture_two')
+  })
+  it('rejects a changed target login name before ending Steam or preparing presence teardown', async () => {
+    const f = await fixture(), beforeSwitch = vi.fn(async () => {})
+    const guarded = new SteamCachedAccountsService({ ...f.options, beforeSwitch })
+    const state = await guarded.state()
+    await writeFile(f.file, source.replace('fixture_two', 'different_login'))
+    expect((await guarded.switchAccount({ steamId: B, revision: state.revision })).error).toBe('STEAM_CACHE_CHANGED')
+    expect(beforeSwitch).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
   })
   it('requires encryption before any shutdown or persistent change', async () => {
     const f = await fixture(); f.options.cipher.isAvailable = () => false

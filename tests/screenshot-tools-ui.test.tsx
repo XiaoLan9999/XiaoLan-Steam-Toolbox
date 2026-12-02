@@ -304,13 +304,17 @@ describe('screenshot image queue', () => {
   })
 
   it('uses the authoritative next queue, preserving only unchanged entries', () => {
+    const current = [image]
     const clone = { ...image }
-    expect(mergeScreenshotImages([image], [clone])[0]).toBe(image)
-    expect(mergeScreenshotImages([image], [])).toEqual([])
+    expect(mergeScreenshotImages(current, [clone])).toBe(current)
+    expect(mergeScreenshotImages(current, [])).toEqual([])
     const changed = { ...image, resizeRequired: true }
-    expect(mergeScreenshotImages([image], [changed])[0]).toBe(changed)
+    expect(mergeScreenshotImages(current, [changed])[0]).toBe(changed)
     const added = { ...image, id: 'image-2' }
-    expect(mergeScreenshotImages([image], [added])).toEqual([added])
+    expect(mergeScreenshotImages(current, [added])).toEqual([added])
+    expect(mergeScreenshotImages([image, added], [added, image])).toEqual([added, image])
+    const previousUncertain: ScreenshotImage = { ...image, importStatus: 'uncertain', importReason: 'LIVE_PREVIOUS_UNCONFIRMED' }
+    expect(mergeScreenshotImages([previousUncertain], [clone])[0]).toBe(clone)
   })
 })
 

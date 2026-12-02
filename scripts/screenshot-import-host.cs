@@ -18,7 +18,6 @@ internal static class ScreenshotImportHost
     internal const int MaximumLineBytes = 8192;
     internal const int MaximumBatch = 100;
     internal const long IdleTimeoutMilliseconds = 60000;
-    private const string SupportedHash = "253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc";
     private const ulong SteamIdBase = 76561197960265728UL;
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Regex RequestId = new Regex("\\A[A-Za-z0-9_-]{1,64}\\z", RegexOptions.CultureInvariant);
@@ -214,6 +213,7 @@ internal static class ScreenshotImportHost
     }
     private sealed class Binding
     {
+        internal SteamPublicProfile Profile;
         internal string Dll, SteamExe, StagingRoot;
         internal int SteamPid, OwnerPid;
         internal long SteamStart, OwnerStart;
@@ -222,7 +222,7 @@ internal static class ScreenshotImportHost
         internal static Binding Parse(string[] args)
         {
             Require(IntPtr.Size == 8 && args.Length == 9, "ARGUMENTS_INVALID"); Binding b = new Binding();
-            b.Dll = RegularPath(args[0]); Require(String.Equals(Path.GetFileName(b.Dll), "steamclient64.dll", StringComparison.OrdinalIgnoreCase) && args[1] == SupportedHash && Hash(b.Dll) == SupportedHash, "DLL_UNSUPPORTED");
+            b.Dll = RegularPath(args[0]); Require(String.Equals(Path.GetFileName(b.Dll), "steamclient64.dll", StringComparison.OrdinalIgnoreCase) && SteamPublicProfile.TrySelect(args[1], out b.Profile) && b.Profile.Supports("screenshots") && Hash(b.Dll) == b.Profile.Hash, "DLL_UNSUPPORTED");
             b.SteamExe = RegularPath(Path.Combine(Path.GetDirectoryName(b.Dll), "steam.exe"));
             Require(Int32.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamPid) && b.SteamPid > 0 && Int64.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamStart) && b.SteamStart > 0, "ARGUMENTS_INVALID");
             Require(UInt32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out b.Target) && b.Target > 0 && b.Target <= 0xffffff && b.Target != 480, "ARGUMENTS_INVALID");
@@ -235,7 +235,7 @@ internal static class ScreenshotImportHost
         {
             Require(IntPtr.Size == 8 && args.Length == 7 && args[0] == "--read-current-user", "ARGUMENTS_INVALID");
             Binding b = new Binding(); b.Dll = RegularPath(args[1]);
-            Require(String.Equals(Path.GetFileName(b.Dll), "steamclient64.dll", StringComparison.OrdinalIgnoreCase) && args[2] == SupportedHash && Hash(b.Dll) == SupportedHash, "DLL_UNSUPPORTED");
+            Require(String.Equals(Path.GetFileName(b.Dll), "steamclient64.dll", StringComparison.OrdinalIgnoreCase) && SteamPublicProfile.TrySelect(args[2], out b.Profile) && b.Profile.Supports("identity") && Hash(b.Dll) == b.Profile.Hash, "DLL_UNSUPPORTED");
             b.SteamExe = RegularPath(Path.Combine(Path.GetDirectoryName(b.Dll), "steam.exe"));
             Require(Int32.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamPid) && b.SteamPid > 0 && Int64.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamStart) && b.SteamStart > 0, "ARGUMENTS_INVALID");
             Require(Int32.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerPid) && b.OwnerPid > 0 && Int64.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerStart) && b.OwnerStart > 0, "ARGUMENTS_INVALID");
@@ -279,7 +279,7 @@ internal static class ScreenshotImportHost
             catch (Failure) { throw; }
             catch { throw new Failure("ACTIVITY_UNAVAILABLE"); }
         }
-        internal void ValidateDll() { Require(RegularPath(Dll) == Dll && Hash(Dll) == SupportedHash, "DLL_CHANGED"); }
+        internal void ValidateDll() { Require(Profile != null && RegularPath(Dll) == Dll && Hash(Dll) == Profile.Hash, "DLL_CHANGED"); }
     }
     internal interface IIdentitySession : IDisposable
     {
@@ -300,6 +300,7 @@ internal static class ScreenshotImportHost
     private sealed class NativeIdentity : IIdentitySession
     {
         private readonly Binding binding;
+        private readonly SteamPublicProfile profile;
         private readonly Protocol output;
         private IntPtr module, client, user;
         private int pipe, userHandle;
@@ -310,7 +311,7 @@ internal static class ScreenshotImportHost
         private SteamId steamId;
         internal NativeIdentity(Binding b, Protocol output)
         {
-            binding = b; this.output = output;
+            binding = b; profile = b.Profile; this.output = output;
             try
             {
                 b.Check(); b.ValidateDll();
@@ -320,21 +321,22 @@ internal static class ScreenshotImportHost
                 IntPtr factoryAddress = GetProcAddress(module, "CreateInterface"); Require(factoryAddress != IntPtr.Zero, "EXPORT_UNSUPPORTED");
                 Factory factory = Marshal.GetDelegateForFunctionPointer(factoryAddress, typeof(Factory)) as Factory;
                 using (CString version = new CString("SteamClient021")) client = factory(version.Value, IntPtr.Zero);
-                releaseUser = Method<ReleaseUser>(client, 0x130c7d8, 4, 0x720050); releasePipe = Method<ReleasePipe>(client, 0x130c7d8, 1, 0x720360);
-                IntPtr cleanup = GetProcAddress(module, "Steam_ReleaseThreadLocalMemory"); Require(cleanup == Address(0x984db0), "EXPORT_UNSUPPORTED");
+                releaseUser = Method<ReleaseUser>(client, SteamPublicMethod.ReleaseUser); releasePipe = Method<ReleasePipe>(client, SteamPublicMethod.ReleasePipe);
+                IntPtr cleanup = GetProcAddress(module, "Steam_ReleaseThreadLocalMemory"); Require(cleanup == Address(profile.Export("Steam_ReleaseThreadLocalMemory")), "EXPORT_UNSUPPORTED");
                 releaseThread = Marshal.GetDelegateForFunctionPointer(cleanup, typeof(ReleaseThreadMemory)) as ReleaseThreadMemory;
-                b.Check(); pipe = Method<CreatePipe>(client, 0x130c7d8, 0, 0x5162f0)(client); Require(pipe > 0, "PIPE_FAILED");
-                b.Check(); userHandle = Method<ConnectUser>(client, 0x130c7d8, 2, 0x720000)(client, pipe); Require(userHandle > 0, "CONNECT_FAILED");
-                using (CString version = new CString("SteamUser023")) user = Method<UserInterface>(client, 0x130c7d8, 5, 0x720090)(client, userHandle, pipe, version.Value);
-                loggedOn = Method<LoggedOn>(user, 0x1319808, 1, 0x71e610); steamId = Method<SteamId>(user, 0x1319808, 2, 0x722c80);
+                b.Check(); pipe = Method<CreatePipe>(client, SteamPublicMethod.CreatePipe)(client); Require(pipe > 0, "PIPE_FAILED");
+                b.Check(); userHandle = Method<ConnectUser>(client, SteamPublicMethod.ConnectUser)(client, pipe); Require(userHandle > 0, "CONNECT_FAILED");
+                using (CString version = new CString("SteamUser023")) user = Method<UserInterface>(client, SteamPublicMethod.GetUser)(client, userHandle, pipe, version.Value);
+                loggedOn = Method<LoggedOn>(user, SteamPublicMethod.LoggedOn); steamId = Method<SteamId>(user, SteamPublicMethod.SteamId);
             }
             catch { Dispose(); throw; }
         }
         private IntPtr Address(int rva) { return new IntPtr(module.ToInt64() + rva); }
-        private T Method<T>(IntPtr instance, int vtableRva, int slot, int functionRva) where T : class
+        private T Method<T>(IntPtr instance, SteamPublicMethod method) where T : class
         {
-            Require(instance != IntPtr.Zero && Marshal.ReadIntPtr(instance) == Address(vtableRva), "INTERFACE_UNSUPPORTED");
-            IntPtr pointer = Marshal.ReadIntPtr(Address(vtableRva), slot * IntPtr.Size); Require(pointer == Address(functionRva), "METHOD_UNSUPPORTED");
+            SteamPublicProfile.Call expected = profile.Get(method);
+            Require(instance != IntPtr.Zero && Marshal.ReadIntPtr(instance) == Address(expected.VtableRva), "INTERFACE_UNSUPPORTED");
+            IntPtr pointer = Marshal.ReadIntPtr(Address(expected.VtableRva), expected.Slot * IntPtr.Size); Require(SteamPublicProfile.Matches(module, Marshal.ReadIntPtr(instance), pointer, expected), "METHOD_UNSUPPORTED");
             return Marshal.GetDelegateForFunctionPointer(pointer, typeof(T)) as T;
         }
         public int SteamPid { get { return binding.SteamPid; } }
@@ -364,6 +366,7 @@ internal static class ScreenshotImportHost
     private sealed class NativeSession : IImportSession
     {
         private readonly Binding binding;
+        private readonly SteamPublicProfile profile;
         private readonly Protocol output;
         private IntPtr module, client, user, utils, apps, screenshots;
         private int pipe, userHandle;
@@ -379,7 +382,7 @@ internal static class ScreenshotImportHost
         private AddScreenshot add;
         internal NativeSession(Binding b, Protocol output)
         {
-            binding = b; this.output = output;
+            binding = b; profile = b.Profile; this.output = output;
             try
             {
                 b.Check(); b.ValidateDll(); b.CheckActivity();
@@ -387,23 +390,23 @@ internal static class ScreenshotImportHost
                 Environment.SetEnvironmentVariable("SteamGameId", b.Target.ToString(CultureInfo.InvariantCulture), EnvironmentVariableTarget.Process);
                 module = LoadLibraryExW(b.Dll, IntPtr.Zero, 8u); Require(module != IntPtr.Zero, "LOAD_FAILED"); b.Check(); b.ValidateDll();
                 Factory factory = Export<Factory>("CreateInterface", null); using (CString version = new CString("SteamClient021")) client = factory(version.Value, IntPtr.Zero);
-                releaseUser = Method<ReleaseUser>(client, 0x130c7d8, 4, 0x720050); releasePipe = Method<ReleasePipe>(client, 0x130c7d8, 1, 0x720360);
-                nextCallback = Export<NextCallback>("Steam_BGetCallback", 0x984d00); freeCallback = Export<FreeCallback>("Steam_FreeLastCallback", 0x984d30); releaseThread = Export<ReleaseThreadMemory>("Steam_ReleaseThreadLocalMemory", 0x984db0);
-                b.Check(); pipe = Method<CreatePipe>(client, 0x130c7d8, 0, 0x5162f0)(client); Require(pipe > 0, "PIPE_FAILED");
-                b.Check(); b.CheckActivity(); userHandle = Method<ConnectUser>(client, 0x130c7d8, 2, 0x720000)(client, pipe); Require(userHandle > 0, "CONNECT_FAILED");
-                using (CString version = new CString("SteamUser023")) user = Method<UserInterface>(client, 0x130c7d8, 5, 0x720090)(client, userHandle, pipe, version.Value);
-                loggedOn = Method<LoggedOn>(user, 0x1319808, 1, 0x71e610); steamId = Method<SteamId>(user, 0x1319808, 2, 0x722c80);
-                using (CString version = new CString("SteamUtils010")) utils = Method<PipeInterface>(client, 0x130c7d8, 9, 0x720150)(client, pipe, version.Value);
-                appId = Method<AppId>(utils, 0x131aef0, 9, 0x72e2d0);
-                using (CString version = new CString("STEAMAPPS_INTERFACE_VERSION008")) apps = Method<UserInterface>(client, 0x130c7d8, 15, 0x7201a0)(client, userHandle, pipe, version.Value);
-                licensed = Method<Licensed>(apps, 0x130b458, 6, 0x71e8d0); Check();
+                releaseUser = Method<ReleaseUser>(client, SteamPublicMethod.ReleaseUser); releasePipe = Method<ReleasePipe>(client, SteamPublicMethod.ReleasePipe);
+                nextCallback = Export<NextCallback>("Steam_BGetCallback", profile.Export("Steam_BGetCallback")); freeCallback = Export<FreeCallback>("Steam_FreeLastCallback", profile.Export("Steam_FreeLastCallback")); releaseThread = Export<ReleaseThreadMemory>("Steam_ReleaseThreadLocalMemory", profile.Export("Steam_ReleaseThreadLocalMemory"));
+                b.Check(); pipe = Method<CreatePipe>(client, SteamPublicMethod.CreatePipe)(client); Require(pipe > 0, "PIPE_FAILED");
+                b.Check(); b.CheckActivity(); userHandle = Method<ConnectUser>(client, SteamPublicMethod.ConnectUser)(client, pipe); Require(userHandle > 0, "CONNECT_FAILED");
+                using (CString version = new CString("SteamUser023")) user = Method<UserInterface>(client, SteamPublicMethod.GetUser)(client, userHandle, pipe, version.Value);
+                loggedOn = Method<LoggedOn>(user, SteamPublicMethod.LoggedOn); steamId = Method<SteamId>(user, SteamPublicMethod.SteamId);
+                using (CString version = new CString("SteamUtils010")) utils = Method<PipeInterface>(client, SteamPublicMethod.GetUtils)(client, pipe, version.Value);
+                appId = Method<AppId>(utils, SteamPublicMethod.GetAppId);
+                using (CString version = new CString("STEAMAPPS_INTERFACE_VERSION008")) apps = Method<UserInterface>(client, SteamPublicMethod.GetApps)(client, userHandle, pipe, version.Value);
+                licensed = Method<Licensed>(apps, SteamPublicMethod.SubscribedApp); Check();
                 string getter = "generic12";
                 using (CString version = new CString("STEAMSCREENSHOTS_INTERFACE_VERSION003"))
                 {
-                    screenshots = Method<UserInterface>(client, 0x130c7d8, 12, 0x720260)(client, userHandle, pipe, version.Value); Check();
-                    if (screenshots == IntPtr.Zero) { getter = "screenshots18"; screenshots = Method<UserInterface>(client, 0x130c7d8, 18, 0x7203d0)(client, userHandle, pipe, version.Value); }
+                    screenshots = Method<UserInterface>(client, SteamPublicMethod.GetGeneric)(client, userHandle, pipe, version.Value); Check();
+                    if (screenshots == IntPtr.Zero) { getter = "screenshots18"; screenshots = Method<UserInterface>(client, SteamPublicMethod.GetScreenshots)(client, userHandle, pipe, version.Value); }
                 }
-                add = Method<AddScreenshot>(screenshots, 0x1315640, 1, 0x729900); Check();
+                add = Method<AddScreenshot>(screenshots, SteamPublicMethod.AddScreenshot); Check();
                 output.Emit("ready", null, new Dictionary<string, object> { { "steamId", b.Expected.ToString(CultureInfo.InvariantCulture) }, { "appId", b.Target }, { "protocol", 1 }, { "screenshotsVersion", "STEAMSCREENSHOTS_INTERFACE_VERSION003" }, { "getter", getter } });
             }
             catch { Dispose(); throw; }
@@ -414,10 +417,11 @@ internal static class ScreenshotImportHost
             IntPtr pointer = GetProcAddress(module, name); Require(pointer != IntPtr.Zero && (!expectedRva.HasValue || pointer == Address(expectedRva.Value)), "EXPORT_UNSUPPORTED");
             return Marshal.GetDelegateForFunctionPointer(pointer, typeof(T)) as T;
         }
-        private T Method<T>(IntPtr instance, int vtableRva, int slot, int functionRva) where T : class
+        private T Method<T>(IntPtr instance, SteamPublicMethod method) where T : class
         {
-            Require(instance != IntPtr.Zero && Marshal.ReadIntPtr(instance) == Address(vtableRva), "INTERFACE_UNSUPPORTED");
-            IntPtr pointer = Marshal.ReadIntPtr(Address(vtableRva), slot * IntPtr.Size); Require(pointer == Address(functionRva), "METHOD_UNSUPPORTED"); return Marshal.GetDelegateForFunctionPointer(pointer, typeof(T)) as T;
+            SteamPublicProfile.Call expected = profile.Get(method);
+            Require(instance != IntPtr.Zero && Marshal.ReadIntPtr(instance) == Address(expected.VtableRva), "INTERFACE_UNSUPPORTED");
+            IntPtr pointer = Marshal.ReadIntPtr(Address(expected.VtableRva), expected.Slot * IntPtr.Size); Require(SteamPublicProfile.Matches(module, Marshal.ReadIntPtr(instance), pointer, expected), "METHOD_UNSUPPORTED"); return Marshal.GetDelegateForFunctionPointer(pointer, typeof(T)) as T;
         }
         public void CheckOwner() { binding.Check(); }
         private void Check()
@@ -502,6 +506,7 @@ internal static class ScreenshotImportHost
         Console.OutputEncoding = new UTF8Encoding(false); Protocol output = new Protocol(Console.Out);
         try
         {
+            try { args = SteamPublicProfile.ConfigureArguments(args, true); } catch { throw new Failure("DLL_UNSUPPORTED"); }
             if (args.Length > 0 && args[0] == "--read-current-user") return RunIdentity(new NativeIdentity(Binding.ParseIdentity(args), output), output);
             Binding binding = Binding.Parse(args);
             using (NativeSession session = new NativeSession(binding, output))

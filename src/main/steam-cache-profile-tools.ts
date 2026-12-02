@@ -71,11 +71,16 @@ export function createStaticSteamAvatarCache(convert: (bytes: Buffer) => string 
   }
 }
 export async function steamUserdataDirectory(root: string, id: string): Promise<string> {
-  if (!individual(id)) throw fail()
-  await directory(root); await directory(join(root, 'userdata'))
-  const path = join(root, 'userdata', (BigInt(id) - 76561197960265728n).toString())
-  await directory(path)
-  return path
+  const windows = process.platform === 'win32'
+  if (typeof root !== 'string' || !isAbsolute(root) || /^[\\/]{2}/.test(root) || /[\x00-\x1f]/.test(root) ||
+    (windows && !/^[a-z]:[\\/]/i.test(root)) || typeof id !== 'string' || !individual(id)) throw fail()
+  const path = resolve(root, 'userdata', (BigInt(id) - 76561197960265728n).toString())
+  try {
+    // Resolve the final path once to catch redirects in its ancestors too.
+    const [info, actual] = await Promise.all([lstat(path), realpath(path)])
+    if (info.isDirectory() && !info.isSymbolicLink() && (windows ? actual.toLowerCase() === path.toLowerCase() : actual === path)) return path
+  } catch { /* Do not expose filesystem paths through a shell-action error. */ }
+  throw fail()
 }
 export async function publishSteamProfileShortcut(destination: string, executable: string, id: string,
   create: (path: string, target: string, args: string) => boolean): Promise<void> {

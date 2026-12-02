@@ -8,6 +8,7 @@ import {
   ProfileBackgroundPicker,
   artworkBlobBase64,
   artworkBrowserError,
+  createArtworkCropQueue,
   createArtworkCropPngs,
   profileBackgroundError
 } from '../src/renderer/src/components/ArtworkToolsPanel'
@@ -167,6 +168,45 @@ describe('automatic original-pixel PNG generation', () => {
     const fake = canvasFactory({ size: MAX_ARTWORK_FILE_BYTES + 1 } as Blob)
     await expect(createArtworkCropPngs({ image, width: 1920, height: 1080, fileName: 'big.png' }, defaultArtworkCrop(1920, 1080), fake.createCanvas)).rejects.toMatchObject({ code: 'fileTooLarge' })
     expect(fake.canvases.every(canvas => canvas.width === 0 && canvas.height === 0)).toBe(true)
+  })
+
+  it('finishes only the active encode and the latest crop when coordinates change repeatedly', async () => {
+    const fake = canvasFactory(), queue = createArtworkCropQueue()
+    const asset = { image, width: 1920, height: 1080, fileName: 'crop.png' }
+    const defaults = defaultArtworkCrop(asset.width, asset.height)
+    let finishFirst!: BlobCallback
+    fake.toBlob.mockImplementationOnce(callback => { finishFirst = callback })
+    const delivered: Array<{ x: number; drafts: string[] }> = []
+    let revision = 0
+    const edit = (x: number) => {
+      const current = ++revision
+      return queue.submit(async () => {
+        const drafts = await createArtworkCropPngs(asset, { ...defaults, x }, fake.createCanvas, () => current === revision)
+        delivered.push({ x, drafts: drafts.map(draft => draft.name) })
+      })
+    }
+    const first = edit(493)
+    await Promise.resolve()
+    expect(fake.toBlob).toHaveBeenCalledTimes(1)
+    const middle = edit(494), latest = edit(495)
+    await Promise.resolve()
+    expect(fake.toBlob).toHaveBeenCalledTimes(1)
+    finishFirst(new Blob(['old']))
+    await Promise.all([first, middle, latest])
+    expect(fake.drawImage.mock.calls.map(call => call[1])).toEqual([493, 495, 1010])
+    expect(delivered).toEqual([{ x: 493, drafts: [] }, { x: 495, drafts: ['main', 'side'] }])
+    expect(fake.toBlob).toHaveBeenCalledTimes(3)
+    expect(fake.canvases.every(canvas => canvas.width === 0 && canvas.height === 0)).toBe(true)
+  })
+
+  it('drops pending crop work when the current selection is invalidated before it starts', async () => {
+    const queue = createArtworkCropQueue(), task = vi.fn(async () => undefined)
+    const pending = queue.submit(task)
+    queue.clearPending()
+    await pending
+    expect(task).not.toHaveBeenCalled()
+    await queue.submit(task)
+    expect(task).toHaveBeenCalledOnce()
   })
 
   it('encodes binary bytes losslessly for main-process controlled uploads', async () => {

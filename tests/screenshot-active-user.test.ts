@@ -35,6 +35,19 @@ function fixture(frames: unknown[] = [identity(), cleanup()], autoClose = true) 
 }
 
 describe('read-only actual Steam user provider', () => {
+  it('uses a verified identity profile receipt for a new client without weakening native cleanup or identity evidence', async () => {
+    const f = fixture(), sha256 = 'a'.repeat(64)
+    const receipt = { profilePath: resolve('approved-identity-profile.json'), profileSha256: 'b'.repeat(64) }
+    vi.mocked(f.deps.digest).mockReturnValue(sha256)
+    f.deps.resolveCompatibility = vi.fn(async () => receipt)
+    expect((await f.read()).clientSha256).toBe(sha256)
+    expect(f.deps.resolveCompatibility).toHaveBeenCalledExactlyOnceWith(sha256, 'identity')
+    const args = vi.mocked(f.deps.spawn).mock.calls[0]![1]
+    expect(args[2]).toBe(sha256)
+    expect(args.slice(-4)).toEqual(['--compat-profile', receipt.profilePath, '--compat-sha256', receipt.profileSha256])
+    expect(hasScreenshotIdentityWork()).toBe(false)
+  })
+
   it('returns only verified native identity after cleanup and actual helper exit', async () => {
     const f = fixture()
     expect(await f.read()).toEqual({ steamPath: ROOT, steamExe: `${ROOT}\\steam.exe`, steamPid: 1234, steamStartTicks: state().steamStartTicks, steamId: SELF, clientSha256: HASH })

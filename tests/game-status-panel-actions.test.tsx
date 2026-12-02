@@ -272,6 +272,22 @@ describe('game status action identity and native-template boundaries', () => {
     expect(f.api.play).not.toHaveBeenCalled(); expect(f.api.patchLive).not.toHaveBeenCalled()
   })
 
+  it.each(['zh-CN', 'en'] as const)('keeps an identified game with zero public fields visible without unlocking invented status edits in %s', async language => {
+    hooks.language = language
+    const live = { snapshotId: 'empty-local-game', appId: 5175310, gameEpoch: 1, observedAt: '2026-11-14T00:00:00Z', fields: {}, editableKeys: [], readOnlyKeys: [], patchActive: false,
+      localizedString: null, verificationSource: 'local-cache' as const, displayTokenReadable: false,
+      game: { appId: 5175310, name: 'Synthetic new game', iconUrl: null } }
+    const f = await fixture({ ...state(), connectionKind: 'local', blocked: true, blockingAppId: 5175310, live })
+    await f.click(language === 'en' ? 'Read current game' : '读取当前游戏')
+    expect(elements(f.root()).find(node => node.type === GameStatusIdentity)?.props).toMatchObject({ appId: 5175310, game: { name: 'Synthetic new game' } })
+    expect(text(f.root())).toContain(language === 'en' ? 'this is not a connection failure' : '这不表示连接失败')
+    expect(text(f.root())).toContain(language === 'en' ? 'the game title is not treated as substatus' : '不会凭空添加字段或把游戏标题当作子状态')
+    expect(text(f.root())).not.toContain(language === 'en' ? 'No current game snapshot' : '还没有当前游戏快照')
+    expect(f.button(language === 'en' ? 'Submit these changes once' : '仅提交这次修改').disabled).toBe(true)
+    expect(elements(f.root()).some(node => node.type === 'input' && node.props['aria-label'] === (language === 'en' ? 'Live game total group size' : '真实游戏同组总人数'))).toBe(false)
+    expect(f.api.patchLive).not.toHaveBeenCalled(); expect(f.api.lockLive).not.toHaveBeenCalled(); expect(f.api.setLiveDisplay).not.toHaveBeenCalled()
+  })
+
   it('locks only changed observed fields rather than the entire game presence', async () => {
     const live = { snapshotId: 'live-1', appId: 730, gameEpoch: 1, observedAt: '2026-10-20T12:00:00Z', fields: { status: 'x', 'game:score': '3:2', steam_display: '#Fixed' }, editableKeys: ['status', 'game:score'], readOnlyKeys: ['steam_display'], patchActive: false }
     const f = await fixture({ ...state(), connectionKind: 'local', blocked: true, blockingAppId: 730, live })

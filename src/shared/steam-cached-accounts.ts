@@ -29,7 +29,11 @@ export interface SteamCachedAccountAction {
   action: 'copy-id' | 'copy-login' | 'copy-name' | 'profile' | 'userdata' | 'shortcut' | 'note' | 'hide'
   note?: string
 }
-export interface SteamCachedAccountActionResult { performed: boolean; state: SteamCachedAccountsSnapshot }
+export type SteamCachedAccountQuickAction = 'copy-id' | 'copy-login' | 'copy-name' | 'profile' | 'userdata'
+export function isSteamCachedAccountQuickAction(action: unknown): action is SteamCachedAccountQuickAction {
+  return action === 'copy-id' || action === 'copy-login' || action === 'copy-name' || action === 'profile' || action === 'userdata'
+}
+export interface SteamCachedAccountActionResult { performed: boolean; state?: SteamCachedAccountsSnapshot }
 export interface SteamCachedAccountsApi {
   state(): Promise<SteamCachedAccountsSnapshot>
   switchAccount(input: SteamCachedAccountSwitch): Promise<SteamCachedAccountsSnapshot>

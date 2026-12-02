@@ -29,7 +29,7 @@ export function WelcomePanel({ snapshot, onNavigate, onLogin, onSettings, connec
       description: t('选择用户与游戏，准备本地图片，再从 Steam 客户端上传', 'Choose a user and game, prepare local images, then upload through the Steam client'),
       label: t('打开截图工具', 'Open screenshots') },
     { destination: 'steam-accounts', mark: '05', title: t('Steam 账号切换', 'Steam account switcher'),
-      description: t('选择 Steam 客户端已记住的账号，确认后正常退出并重新打开，不切换工具箱账号', 'Choose an account remembered by Steam and confirm a normal restart, independently of the toolbox account'),
+      description: t('双击 Steam 已缓存账号，强制结束客户端后直接切换，不切换工具箱账号', 'Double-click a cached Steam account to force-close the client and switch, independently of the toolbox account'),
       label: t('打开账号切换', 'Open account switcher') },
     { destination: 'authenticator', mark: '06', title: t('本地手机令牌', 'Local authenticators'),
       description: t('手动导入已有 maFile，在本机加密保存并查看小号 Steam Guard 验证码', 'Import existing maFiles and view Steam Guard codes for your other accounts with encrypted local storage'),

@@ -1011,6 +1011,8 @@ internal static partial class NativePresenceWorker
     public static int Main(string[] args)
     {
         output = new StreamWriter(Console.OpenStandardOutput(), Utf8); output.AutoFlush = true;
+        try { args = SteamPublicProfile.ConfigureArguments(args, args != null && args.Length > 0 && args[0] == "--public-client"); }
+        catch { output.WriteLine("{\"v\":1,\"requestId\":\"startup\",\"op\":\"ready\",\"ok\":false,\"acceptedKeys\":[],\"mayHaveWritten\":false,\"code\":\"NATIVE_EXPORT_MISSING\"}"); return 70; }
 #if NATIVE_PRESENCE_TEST
         if (args.Length == 2 && args[0] == "--test-cleanup")
         {

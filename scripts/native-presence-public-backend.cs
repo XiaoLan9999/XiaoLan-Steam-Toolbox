@@ -142,7 +142,7 @@ internal static partial class NativePresenceWorker
             binding = value;
             try
             {
-                if (IntPtr.Size != 8 || !binding.PublicClient || !SteamPublicProfile.TrySelect(binding.ClientHash, out profile)) throw new Failure("NATIVE_EXPORT_MISSING");
+                if (IntPtr.Size != 8 || !binding.PublicClient || !SteamPublicProfile.TrySelect(binding.ClientHash, out profile) || !profile.Supports("presence")) throw new Failure("NATIVE_EXPORT_MISSING");
                 Bound();
                 Environment.SetEnvironmentVariable("SteamAppId", binding.App.ToString(CultureInfo.InvariantCulture), EnvironmentVariableTarget.Process);
                 Environment.SetEnvironmentVariable("SteamGameId", binding.App.ToString(CultureInfo.InvariantCulture), EnvironmentVariableTarget.Process);

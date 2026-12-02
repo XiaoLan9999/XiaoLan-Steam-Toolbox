@@ -74,6 +74,32 @@ afterEach(async () => {
 })
 
 describe('long-running local AppID broker reliability', () => {
+  it('pins a verified compatibility receipt before spawning a new-version helper', async () => {
+    const receipt = { profilePath: 'D:/synthetic/approved-profile.json', profileSha256: 'b'.repeat(64) }
+    const resolveCompatibility = vi.fn(async () => receipt)
+    const f = fixture({ resolveCompatibility })
+    await f.begin()
+    expect(resolveCompatibility).toHaveBeenCalledExactlyOnceWith('a'.repeat(64), 'presence')
+    const [, args] = f.spawn.mock.calls[0] as unknown as [string, string[]]
+    expect(args.slice(-4)).toEqual(['--compat-profile', receipt.profilePath, '--compat-sha256', receipt.profileSha256])
+  })
+
+  it('never spawns when an unknown client has no verified compatibility profile', async () => {
+    const f = fixture({ resolveCompatibility: async () => null })
+    await expect(f.begin()).rejects.toMatchObject({ code: 'LOCAL_APP_PROFILE_UNSUPPORTED' })
+    expect(f.spawn).not.toHaveBeenCalled()
+  })
+
+  it('blocks the next RPC and retires a running helper after its profile is revoked', async () => {
+    let revoked = false
+    const f = fixture({ isCompatibilityRevoked: () => revoked })
+    await f.begin(); const child = f.children[0]!
+    revoked = true
+    await expect(f.broker.apply({ desc: 'Never written' }, () => true)).rejects.toMatchObject({ code: 'LOCAL_APP_PROFILE_UNSUPPORTED' })
+    expect(child.commands.filter(command => command.op === 'apply')).toHaveLength(0)
+    expect(child.commands.some(command => command.op === 'stop')).toBe(true)
+  })
+
   it.each(['stdout', 'stderr'] as const)('does not accumulate ordinary %s noise over a healthy multi-window session', async channel => {
     const f = fixture()
     await f.begin()

@@ -1,5 +1,11 @@
 # Audited Windows x64 Steam public-interface profiles
 
+Since 0.19, the local host, client-only real-game backend and screenshot/identity
+helpers can consume Main-verified, digest-pinned compatibility profiles. The
+built-in legacy table below remains available for old arguments; the signed
+catalog and current audited additions are documented in
+[automatic compatibility profiles](steam-compatibility.md).
+
 The local AppID host and the client-only real-game backend share
 `scripts/steam-public-interface-profiles.cs`. The native broker accepts the same
 two exact SHA-256 values. File version labels are descriptive; they do not select
@@ -10,7 +16,8 @@ a profile.
 | 11.12.30.07 | `e9045710ec7ee47d7b7488d1c5dda2d933dec7e251e965967a5c48f4df68eb4e` |
 | 11.15.70.27 | `253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc` |
 
-Unknown hashes are rejected. Each call also verifies the selected profile's exact
+Hashes with neither a trusted exact-match profile nor a supported built-in entry
+are rejected. Each call also verifies the selected profile's exact
 vptr and function address against the helper's own loaded module. Profiles cannot
 be mixed, selected by a version prefix, or derived by applying an RVA delta.
 

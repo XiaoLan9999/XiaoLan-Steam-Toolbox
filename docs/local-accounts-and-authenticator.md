@@ -7,11 +7,13 @@ It reads remembered account labels from the registered Steam installation's
 `config/loginusers.vdf`, including both modern `AutoLogin` and older selectors.
 It does not extract passwords, login tokens, SSFN files or mobile secrets.
 
-An explicit switch opens a native confirmation. If Steam is running, the
-toolbox first requires reliable idle-game evidence, requests a normal shutdown,
-and waits for exit. Unknown activity, running games, local presence work,
-screenshot imports and an unconfirmed exit prevent the switch. There is no
-force-kill fallback.
+From 0.18.4, double-clicking an account or using Switch starts a forced client
+switch without another confirmation dialog. The toolbox first retires its own
+presence sessions, then terminates only the selected installation's verified
+Steam process and descendant steamwebhelper processes. It does not terminate
+game processes or Steam services. This can disconnect games and discard unsaved
+client state. Imports, ambiguous processes and unconfirmed exits still block
+configuration writes; screenshot restart behavior remains separate and normal.
 
 After exit, it re-reads Steam's shutdown saves and changes only startup selectors:
 `AutoLogin`, `MostRecent`, the selected user's `AllowAutoLogin`, registry
@@ -19,7 +21,7 @@ After exit, it re-reads Steam's shutdown saves and changes only startup selector
 It does not change password-remembering or persona preferences. An explicit
 online/offline startup choice changes only that account's offline startup flags;
 the other accounts' offline flags remain unchanged. The chooser-setting change
-is disclosed in the confirmation. Unknown fields and
+is disclosed in the account-switcher help. Unknown fields and
 unrelated configuration are preserved.
 
 Configuration replacement is checked against hashes and staged in the original
@@ -33,6 +35,9 @@ Preserve that record for manual review instead of deleting it to bypass the gate
 Starting Steam is not a successful-login confirmation. Expired or absent cached
 credentials can still require a password or Steam Guard through Steam itself.
 The implementation does not force the global RememberPassword preference on.
+Switch completion refreshes the account revision so another account can be
+selected without a manual refresh. Legitimate nickname/timestamp/selector updates
+are re-read; a different account login name, root or unknown revision is rejected.
 
 The selector mechanism was researched from the upstream Watt Toolkit sources,
 then independently implemented; no upstream switcher implementation is embedded:

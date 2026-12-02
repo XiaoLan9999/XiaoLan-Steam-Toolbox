@@ -1,0 +1,21 @@
+.steam-compatibility-panel { margin: 24px 0; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); color: var(--text); }
+.steam-compatibility-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.settings-modal .steam-compatibility-heading h3 { margin: 0; }
+.steam-compatibility-phase { color: var(--muted); text-align: right; font-size: 11px; line-height: 1.6; }
+.steam-compatibility-phase.phase-ready { color: var(--green); }
+.steam-compatibility-phase.phase-error { color: var(--red); }
+.steam-compatibility-panel > p { font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.steam-compatibility-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+.steam-compatibility-meta dt { color: var(--muted); font-size: 11px; }
+.steam-compatibility-meta dd { margin: 5px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.steam-compatibility-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.steam-compatibility-profiles { margin-top: 16px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: 12px; }
+.steam-compatibility-profiles > summary { cursor: pointer; color: var(--blue); overflow-wrap: anywhere; }
+.steam-compatibility-profiles ul { margin: 12px 0 0; padding: 0; list-style: none; }
+.steam-compatibility-profiles li { display: grid; gap: 5px; padding: 10px 0; overflow-wrap: anywhere; }
+.steam-compatibility-profiles li + li { border-top: 1px solid var(--line); }
+.steam-compatibility-profiles li > span, .steam-compatibility-profiles code { color: var(--muted); font-size: 11px; }
+.settings-modal p.steam-compatibility-notice { padding: 11px 12px; border-left: 3px solid var(--blue); background: var(--panel); border-radius: 6px; color: var(--muted); }
+.settings-modal p.steam-compatibility-notice.error { border-color: var(--red); color: var(--red); }
+.settings-modal p.steam-compatibility-note { margin-top: 12px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+@media (max-width: 560px) { .steam-compatibility-meta { grid-template-columns: 1fr; } }

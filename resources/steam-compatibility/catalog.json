@@ -1,0 +1,405 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "publishedAt": "2026-11-14T18:05:46.195Z",
+  "minToolboxVersion": "0.19.0",
+  "profiles": [
+    {
+      "sha256": "e9045710ec7ee47d7b7488d1c5dda2d933dec7e251e965967a5c48f4df68eb4e",
+      "fileVersion": "11.12.30.07",
+      "architecture": "x64",
+      "abi": "steam-public-v1",
+      "capabilities": [
+        "presence"
+      ],
+      "methods": {
+        "CreatePipe": {
+          "vtableRva": 19973016,
+          "slot": 0,
+          "functionRva": 5333552
+        },
+        "ReleasePipe": {
+          "vtableRva": 19973016,
+          "slot": 1,
+          "functionRva": 7471776
+        },
+        "ConnectUser": {
+          "vtableRva": 19973016,
+          "slot": 2,
+          "functionRva": 7470912
+        },
+        "ReleaseUser": {
+          "vtableRva": 19973016,
+          "slot": 4,
+          "functionRva": 7470992
+        },
+        "GetUser": {
+          "vtableRva": 19973016,
+          "slot": 5,
+          "functionRva": 7471056
+        },
+        "GetFriends": {
+          "vtableRva": 19973016,
+          "slot": 8,
+          "functionRva": 7471216
+        },
+        "GetUtils": {
+          "vtableRva": 19973016,
+          "slot": 9,
+          "functionRva": 7471248
+        },
+        "GetGeneric": {
+          "vtableRva": 19973016,
+          "slot": 12,
+          "functionRva": 7471520
+        },
+        "GetApps": {
+          "vtableRva": 19973016,
+          "slot": 15,
+          "functionRva": 7471328
+        },
+        "LoggedOn": {
+          "vtableRva": 20026312,
+          "slot": 1,
+          "functionRva": 7464272
+        },
+        "SteamId": {
+          "vtableRva": 20026312,
+          "slot": 2,
+          "functionRva": 7482304
+        },
+        "GetAppId": {
+          "vtableRva": 20032176,
+          "slot": 9,
+          "functionRva": 7528976
+        },
+        "SubscribedApp": {
+          "vtableRva": 19968024,
+          "slot": 6,
+          "functionRva": 7464976
+        },
+        "SetPresence": {
+          "vtableRva": 19981888,
+          "slot": 41,
+          "functionRva": 7484352
+        },
+        "GetPresence": {
+          "vtableRva": 19981888,
+          "slot": 43,
+          "functionRva": 7483264
+        },
+        "CountPresence": {
+          "vtableRva": 19981888,
+          "slot": 44,
+          "functionRva": 7483392
+        },
+        "IndexPresence": {
+          "vtableRva": 19981888,
+          "slot": 45,
+          "functionRva": 7483328
+        },
+        "SendMethod": {
+          "vtableRva": 19966584,
+          "slot": 0,
+          "functionRva": 7464256
+        },
+        "ResponseInfo": {
+          "vtableRva": 19966584,
+          "slot": 1,
+          "functionRva": 7464224
+        },
+        "ResponseData": {
+          "vtableRva": 19966584,
+          "slot": 2,
+          "functionRva": 7464192
+        },
+        "ReleaseMethod": {
+          "vtableRva": 19966584,
+          "slot": 3,
+          "functionRva": 7464240
+        },
+        "SendNotification": {
+          "vtableRva": 19966584,
+          "slot": 4,
+          "functionRva": 7464272
+        }
+      }
+    },
+    {
+      "sha256": "253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc",
+      "fileVersion": "11.15.70.27",
+      "architecture": "x64",
+      "abi": "steam-public-v1",
+      "capabilities": [
+        "presence",
+        "identity",
+        "screenshots"
+      ],
+      "methods": {
+        "CreatePipe": {
+          "vtableRva": 19974104,
+          "slot": 0,
+          "functionRva": 5333744
+        },
+        "ReleasePipe": {
+          "vtableRva": 19974104,
+          "slot": 1,
+          "functionRva": 7471968
+        },
+        "ConnectUser": {
+          "vtableRva": 19974104,
+          "slot": 2,
+          "functionRva": 7471104
+        },
+        "ReleaseUser": {
+          "vtableRva": 19974104,
+          "slot": 4,
+          "functionRva": 7471184
+        },
+        "GetUser": {
+          "vtableRva": 19974104,
+          "slot": 5,
+          "functionRva": 7471248
+        },
+        "GetFriends": {
+          "vtableRva": 19974104,
+          "slot": 8,
+          "functionRva": 7471408
+        },
+        "GetUtils": {
+          "vtableRva": 19974104,
+          "slot": 9,
+          "functionRva": 7471440
+        },
+        "GetGeneric": {
+          "vtableRva": 19974104,
+          "slot": 12,
+          "functionRva": 7471712
+        },
+        "GetApps": {
+          "vtableRva": 19974104,
+          "slot": 15,
+          "functionRva": 7471520
+        },
+        "LoggedOn": {
+          "vtableRva": 20027400,
+          "slot": 1,
+          "functionRva": 7464464
+        },
+        "SteamId": {
+          "vtableRva": 20027400,
+          "slot": 2,
+          "functionRva": 7482496
+        },
+        "GetAppId": {
+          "vtableRva": 20033264,
+          "slot": 9,
+          "functionRva": 7529168
+        },
+        "SubscribedApp": {
+          "vtableRva": 19969112,
+          "slot": 6,
+          "functionRva": 7465168
+        },
+        "SetPresence": {
+          "vtableRva": 19982976,
+          "slot": 41,
+          "functionRva": 7484544
+        },
+        "GetPresence": {
+          "vtableRva": 19982976,
+          "slot": 43,
+          "functionRva": 7483456
+        },
+        "CountPresence": {
+          "vtableRva": 19982976,
+          "slot": 44,
+          "functionRva": 7483584
+        },
+        "IndexPresence": {
+          "vtableRva": 19982976,
+          "slot": 45,
+          "functionRva": 7483520
+        },
+        "SendMethod": {
+          "vtableRva": 19967672,
+          "slot": 0,
+          "functionRva": 7464448
+        },
+        "ResponseInfo": {
+          "vtableRva": 19967672,
+          "slot": 1,
+          "functionRva": 7464416
+        },
+        "ResponseData": {
+          "vtableRva": 19967672,
+          "slot": 2,
+          "functionRva": 7464384
+        },
+        "ReleaseMethod": {
+          "vtableRva": 19967672,
+          "slot": 3,
+          "functionRva": 7464432
+        },
+        "SendNotification": {
+          "vtableRva": 19967672,
+          "slot": 4,
+          "functionRva": 7464464
+        },
+        "GetScreenshots": {
+          "vtableRva": 19974104,
+          "slot": 18,
+          "functionRva": 7472080
+        },
+        "AddScreenshot": {
+          "vtableRva": 20010560,
+          "slot": 1,
+          "functionRva": 7510272
+        }
+      },
+      "exports": {
+        "Steam_BGetCallback": 9981184,
+        "Steam_FreeLastCallback": 9981232,
+        "Steam_ReleaseThreadLocalMemory": 9981360
+      }
+    },
+    {
+      "sha256": "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b",
+      "fileVersion": "11.23.65.88",
+      "architecture": "x64",
+      "abi": "steam-public-v1",
+      "capabilities": [
+        "presence",
+        "identity",
+        "screenshots"
+      ],
+      "methods": {
+        "CreatePipe": {
+          "vtableRva": 20163440,
+          "slot": 0,
+          "functionRva": 5422688
+        },
+        "ReleasePipe": {
+          "vtableRva": 20163440,
+          "slot": 1,
+          "functionRva": 7563232
+        },
+        "ConnectUser": {
+          "vtableRva": 20163440,
+          "slot": 2,
+          "functionRva": 7562368
+        },
+        "ReleaseUser": {
+          "vtableRva": 20163440,
+          "slot": 4,
+          "functionRva": 7562448
+        },
+        "GetUser": {
+          "vtableRva": 20163440,
+          "slot": 5,
+          "functionRva": 7562512
+        },
+        "GetFriends": {
+          "vtableRva": 20163440,
+          "slot": 8,
+          "functionRva": 7562672
+        },
+        "GetUtils": {
+          "vtableRva": 20163440,
+          "slot": 9,
+          "functionRva": 7562704
+        },
+        "GetGeneric": {
+          "vtableRva": 20163440,
+          "slot": 12,
+          "functionRva": 7562976
+        },
+        "GetApps": {
+          "vtableRva": 20163440,
+          "slot": 15,
+          "functionRva": 7562784
+        },
+        "GetScreenshots": {
+          "vtableRva": 20163440,
+          "slot": 18,
+          "functionRva": 7563344
+        },
+        "LoggedOn": {
+          "vtableRva": 20217072,
+          "slot": 1,
+          "functionRva": 7555728
+        },
+        "SteamId": {
+          "vtableRva": 20217072,
+          "slot": 2,
+          "functionRva": 7573760
+        },
+        "GetAppId": {
+          "vtableRva": 20223192,
+          "slot": 9,
+          "functionRva": 7620912
+        },
+        "SubscribedApp": {
+          "vtableRva": 20158424,
+          "slot": 6,
+          "functionRva": 7556432
+        },
+        "SetPresence": {
+          "vtableRva": 20172288,
+          "slot": 41,
+          "functionRva": 7575808
+        },
+        "GetPresence": {
+          "vtableRva": 20172288,
+          "slot": 43,
+          "functionRva": 7574720
+        },
+        "CountPresence": {
+          "vtableRva": 20172288,
+          "slot": 44,
+          "functionRva": 7574848
+        },
+        "IndexPresence": {
+          "vtableRva": 20172288,
+          "slot": 45,
+          "functionRva": 7574784
+        },
+        "SendMethod": {
+          "vtableRva": 20156984,
+          "slot": 0,
+          "functionRva": 7555712
+        },
+        "ResponseInfo": {
+          "vtableRva": 20156984,
+          "slot": 1,
+          "functionRva": 7555680
+        },
+        "ResponseData": {
+          "vtableRva": 20156984,
+          "slot": 2,
+          "functionRva": 7555648
+        },
+        "ReleaseMethod": {
+          "vtableRva": 20156984,
+          "slot": 3,
+          "functionRva": 7555696
+        },
+        "SendNotification": {
+          "vtableRva": 20156984,
+          "slot": 4,
+          "functionRva": 7555728
+        },
+        "AddScreenshot": {
+          "vtableRva": 20200216,
+          "slot": 1,
+          "functionRva": 7601856
+        }
+      },
+      "exports": {
+        "Steam_BGetCallback": 10140464,
+        "Steam_FreeLastCallback": 10140512,
+        "Steam_ReleaseThreadLocalMemory": 10140640
+      }
+    }
+  ]
+}

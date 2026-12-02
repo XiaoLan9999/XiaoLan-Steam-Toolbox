@@ -22,10 +22,12 @@ export function filterScreenshotGames(games: ScreenshotGame[], query: string): S
 
 export function mergeScreenshotImages(current: ScreenshotImage[], next: ScreenshotImage[]): ScreenshotImage[] {
   const previous = new Map(current.map(image => [image.id, image]))
-  return next.map(image => {
+  const merged = next.map(image => {
     const existing = previous.get(image.id)
-    return existing && Object.keys(image).every(key => existing[key as keyof ScreenshotImage] === image[key as keyof ScreenshotImage]) ? existing : image
+    const keys = Object.keys(image) as Array<keyof ScreenshotImage>
+    return existing && keys.length === Object.keys(existing).length && keys.every(key => Object.hasOwn(existing, key) && existing[key] === image[key]) ? existing : image
   })
+  return merged.length === current.length && merged.every((image, index) => image === current[index]) ? current : merged
 }
 
 export function screenshotPreparationReady(input: {
@@ -255,39 +257,42 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
     mounted.current = true
     const serial = ++generation.current
     setLoading(true)
-    let reading = false
-    let pending = false
-    let queuePending = false
-    const read = async (includeImages: boolean): Promise<void> => {
-      pending = true
-      queuePending ||= includeImages
-      if (reading) return
-      reading = true
-      try {
-        while (pending && mounted.current && serial === generation.current) {
-          pending = false
-          const readImages = queuePending
-          queuePending = false
-          const next = unwrap(await window.steamCommenter.getScreenshotCatalog())
-          if (!mounted.current || serial !== generation.current) return
-          acceptCatalog(next)
-          if (readImages) {
-            const queue = unwrap(await window.steamCommenter.getScreenshotImages())
-            if (mounted.current && serial === generation.current) setImages(current => mergeScreenshotImages(current, queue))
+    const current = (): boolean => mounted.current && serial === generation.current
+    const reader = <T,>(load: () => Promise<T>, accept: (data: T) => void, settled?: () => void): (() => Promise<void>) => {
+      let reading = false
+      let pending = false
+      return async () => {
+        pending = true
+        if (reading) return
+        reading = true
+        try {
+          while (pending && current()) {
+            pending = false
+            try {
+              const data = await load()
+              if (current() && !pending) accept(data)
+            } catch (error) {
+              if (current()) setErrorCode(error instanceof UiError ? error.code : 'SCREENSHOT_LOAD_FAILED')
+            }
           }
+        } finally {
+          reading = false
+          if (current()) settled?.()
         }
-      } catch (error) {
-        if (mounted.current && serial === generation.current) setErrorCode(error instanceof UiError ? error.code : 'SCREENSHOT_LOAD_FAILED')
-      } finally {
-        reading = false
-        if (mounted.current && serial === generation.current) setLoading(false)
       }
     }
+    const readCatalog = reader(async () => unwrap(await window.steamCommenter.getScreenshotCatalog()), acceptCatalog, () => setLoading(false))
+    const readImages = reader(async () => unwrap(await window.steamCommenter.getScreenshotImages()), queue => setImages(previous => mergeScreenshotImages(previous, queue)))
     const unsubscribe = window.steamCommenter.onEvent(event => {
-      if (event.type === 'screenshotsChanged') void read(event.scope !== 'catalog')
+      if (!current()) return
+      if (event.type === 'screenshotsChanged') {
+        if (event.scope !== 'images') void readCatalog()
+        if (event.scope !== 'catalog') void readImages()
+      }
       if (event.type === 'screenshotImportProgress') setImportPhase(event.phase)
     })
-    void read(true)
+    void readCatalog()
+    void readImages()
     return () => { unsubscribe(); mounted.current = false; generation.current++ }
   }, [])
 

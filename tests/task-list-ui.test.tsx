@@ -130,6 +130,15 @@ describe('durable task center UI', () => {
     expect(html).not.toContain('delivery-row')
   })
 
+  it('keeps history readable when a saved timestamp cannot be formatted', () => {
+    const html = render(React.createElement(HistoryPanel, {
+      snapshot: snapshot([batch({ createdAt: 'invalid-time', startedAt: 'invalid-time' })]), runAction
+    }), 'en')
+    expect(html).toContain('<dt>Created</dt><dd>Not yet</dd>')
+    expect(html).toContain('<dt>Started</dt><dd>Not yet</dd>')
+    expect(html).toContain('Saved hello {friend}')
+  })
+
   it('pages through all 71 saved tasks rather than stopping at the latest 20', () => {
     const html = render(React.createElement(TaskPagination, {
       page: { total: 71, offset: 25, limit: 25 }, loaded: true, loading: false, onChange: () => undefined

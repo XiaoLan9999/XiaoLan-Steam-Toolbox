@@ -94,6 +94,7 @@ internal static class ProfileFixture
         if (args[0] == "matches" && !SteamPublicProfile.TrySelect(args[2], out other)) return 3;
         foreach (SteamPublicMethod method in Enum.GetValues(typeof(SteamPublicMethod)))
         {
+            if (method == SteamPublicMethod.GetScreenshots || method == SteamPublicMethod.AddScreenshot) continue;
             SteamPublicProfile.Call call = profile.Get(method);
             if (args[0] == "table")
             {
@@ -159,10 +160,11 @@ describe('public interface profile pure-source boundaries', () => {
     for (const forbidden of ['DllImport', 'LoadLibrary', 'NativeLibrary', 'GetDelegateForFunctionPointer', 'Marshal.', 'Process.', 'Registry.', 'ReadProcessMemory', 'SteamAPI_', 'steam_api']) expect(source).not.toContain(forbidden)
   })
   it('uses exact ordinal hash matching with no version or case fallback', () => {
-    expect(source.match(/StringComparison\.Ordinal\)/g)).toHaveLength(2)
-    expect(source).not.toContain('OrdinalIgnoreCase')
-    expect(source).not.toContain('ToLower')
-    expect(source).not.toContain('ToUpper')
+    const selection = source.slice(source.indexOf('internal static bool TrySelect'), source.indexOf('// Main verifies'))
+    expect(selection.match(/StringComparison\.Ordinal\)/g)).toHaveLength(3)
+    expect(selection).not.toContain('OrdinalIgnoreCase')
+    expect(selection).not.toContain('ToLower')
+    expect(selection).not.toContain('ToUpper')
     expect(source).toContain('profile = null; return false;')
   })
   it.each(['build-native-presence.mjs', 'build-local-app-host.mjs'])('includes the shared profile in %s build inputs and compiler arguments', file => {
@@ -183,8 +185,8 @@ describe('public interface profile pure-source boundaries', () => {
 })
 
 describe.skipIf(!canCompile)('standalone public interface profile pure fixtures', () => {
-  it('exposes exactly all 22 audited methods with no omitted enum entry', () => {
-    expect(run('enum').split('|')).toEqual(methods)
+  it('keeps all 22 presence methods and only the two explicitly audited screenshot additions', () => {
+    expect(run('enum').split('|')).toEqual([...methods, 'GetScreenshots', 'AddScreenshot'])
     expect(methods).toHaveLength(22)
   })
   for (const profile of profiles) {

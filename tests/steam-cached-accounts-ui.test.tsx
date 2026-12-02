@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SteamCachedAccountsApi, SteamCachedAccountsSnapshot } from '../src/shared/steam-cached-accounts'
+import type { SteamCachedAccountActionResult, SteamCachedAccountsApi, SteamCachedAccountsSnapshot } from '../src/shared/steam-cached-accounts'
 
 const hooks = vi.hoisted(() => ({ cursor: 0, slots: [] as any[], effects: [] as Array<() => void>, language: 'en' as 'zh-CN' | 'en' }))
 vi.mock('react', async original => {
@@ -51,7 +51,7 @@ async function fixture(options: { initial?: SteamCachedAccountsSnapshot; visible
   const api = {
     state: vi.fn(async () => options.initial ?? base),
     switchAccount: vi.fn(async (): Promise<SteamCachedAccountsSnapshot> => ({ ...base, status: 'awaiting-login' })),
-    action: vi.fn(async (): Promise<{ performed: boolean; state: SteamCachedAccountsSnapshot }> => ({ performed: true, state: base })),
+    action: vi.fn(async (): Promise<SteamCachedAccountActionResult> => ({ performed: true, state: base })),
     restoreHidden: vi.fn(async (): Promise<SteamCachedAccountsSnapshot> => base)
   } satisfies SteamCachedAccountsApi
   if (options.initialPromise) api.state.mockReturnValueOnce(options.initialPromise)
@@ -76,7 +76,8 @@ describe('Steam cached account panel', () => {
     expect(f.api.switchAccount).not.toHaveBeenCalled()
     const content = text(f.root())
     expect(content).toContain(language === 'en' ? 'Local cache, not toolbox accounts' : '本机缓存，不是工具箱账号')
-    expect(content).toContain(language === 'en' ? 'Steam must exit normally before switching' : '切换前需要正常退出 Steam')
+    expect(content).toContain(language === 'en' ? 'without a confirmation dialog' : '不再弹出确认窗口')
+    expect(content).toContain(language === 'en' ? 'Game connections or unsaved client state may be lost' : '可能中断游戏连接或丢失未保存的客户端状态')
     expect(content).toContain(language === 'en' ? 'verification when the login cache is missing or expired' : '登录缓存缺失或失效时')
     expect(content).not.toContain(base.steamPath)
     expect(nodes(f.root()).filter(node => node.type === 'input')).toHaveLength(0)
@@ -116,7 +117,7 @@ describe('Steam cached account panel', () => {
     expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'cache-revision-B' })
   })
 
-  it('blocks duplicate clicks while native confirmation or switching is pending', async () => {
+  it('blocks duplicate clicks while switching is pending', async () => {
     const f = await fixture()
     const native = deferred<SteamCachedAccountsSnapshot>()
     f.api.switchAccount.mockReturnValueOnce(native.promise)
@@ -135,6 +136,53 @@ describe('Steam cached account panel', () => {
     f.api.state.mockResolvedValueOnce(base)
     await f.click('Refresh list')
     expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+  })
+
+  it('observes an already-running switch only while visible and stops after completion', async () => {
+    vi.useFakeTimers()
+    const f = await fixture({ initial: { ...base, busy: true, status: 'switching' } })
+    f.api.state.mockResolvedValueOnce({ ...base, revision: 'revision-from-other-view', status: 'awaiting-login' })
+    await vi.advanceTimersByTimeAsync(1000); await f.settle()
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000); await f.settle()
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    await f.click('Switch Steam to small-blue')
+    expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'revision-from-other-view' })
+  })
+
+  it('cancels a busy observation when its page hides without polling in the background', async () => {
+    vi.useFakeTimers()
+    const f = await fixture({ initial: { ...base, busy: true, status: 'switching' } })
+    f.props.visible = false; f.render(); await f.settle()
+    await vi.advanceTimersByTimeAsync(5000); await f.settle()
+    expect(f.api.state).toHaveBeenCalledOnce()
+    expect(f.api.switchAccount).not.toHaveBeenCalled()
+  })
+
+  it('observes a concurrent backend switch after a busy rejection rather than leaving stale disabled controls', async () => {
+    vi.useFakeTimers()
+    const f = await fixture()
+    f.api.switchAccount.mockRejectedValueOnce({ code: 'STEAM_CACHE_BUSY' })
+    f.api.state.mockResolvedValueOnce({ ...base, busy: true, status: 'switching' })
+    await f.click('Switch Steam to small-second')
+    f.api.state.mockResolvedValueOnce({ ...base, revision: 'revision-after-concurrent-switch', status: 'awaiting-login' })
+    await vi.advanceTimersByTimeAsync(1000); await f.settle()
+    expect(f.api.state).toHaveBeenCalledTimes(3)
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+    expect(text(f.root())).not.toContain('The previous client operation is still running')
+    await f.click('Switch Steam to small-blue')
+    expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'revision-after-concurrent-switch' })
+  })
+
+  it('does not poll repeatedly when a visible busy observation fails', async () => {
+    vi.useFakeTimers()
+    const f = await fixture({ initial: { ...base, busy: true, status: 'switching' } })
+    f.api.state.mockRejectedValueOnce(new Error('synthetic unavailable observer'))
+    await vi.advanceTimersByTimeAsync(1000); await f.settle()
+    await vi.advanceTimersByTimeAsync(5000); await f.settle()
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    expect(f.api.switchAccount).not.toHaveBeenCalled()
   })
 
   it('does not initiate switch actions before the initial list is available', async () => {
@@ -172,7 +220,7 @@ describe('Steam cached account panel', () => {
     const f = await fixture()
     f.api.switchAccount.mockRejectedValueOnce({ code: 'STEAM_CACHE_GAME_RUNNING', message: 'password=private-secret-fixture' })
     await f.click('Switch Steam to small-blue')
-    expect(text(f.root())).toContain('Exit running Steam games normally')
+    expect(text(f.root())).toContain('The running game has not been handled safely')
     expect(text(f.root())).not.toContain('private-secret-fixture')
     expect(text(f.root())).not.toContain('STEAM_CACHE_GAME_RUNNING')
   })
@@ -197,6 +245,90 @@ describe('Steam cached account panel', () => {
     expect(text(f.root())).not.toContain('Delete Steam account')
   })
 
+  it('switches on a card double-click only once while preserving single-click selection', async () => {
+    const confirm = vi.fn(), f = await fixture(), result = deferred<SteamCachedAccountsSnapshot>()
+    vi.stubGlobal('confirm', confirm)
+    f.api.switchAccount.mockReturnValueOnce(result.promise)
+    const card = f.button('Select account small-second')
+    card.onClick(); card.onClick()
+    expect(f.api.switchAccount).not.toHaveBeenCalled()
+    card.onDoubleClick({ button: 2 })
+    expect(f.api.switchAccount).not.toHaveBeenCalled()
+    card.onDoubleClick({ button: 0 }); card.onDoubleClick({ button: 0 })
+    await f.settle()
+    expect(f.api.switchAccount).toHaveBeenCalledExactlyOnceWith({ steamId: base.accounts[1]!.steamId, revision: base.revision })
+    expect(confirm).not.toHaveBeenCalled()
+    result.resolve({ ...base, revision: 'revision-after-double-click', status: 'awaiting-login' })
+    await f.settle()
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+  })
+
+  it('uses the returned revision for the next switch without requesting another list', async () => {
+    const f = await fixture()
+    f.api.switchAccount.mockResolvedValueOnce({ ...base, revision: 'revision-after-switch', status: 'awaiting-login' })
+    await f.click('Switch Steam to small-second')
+    await f.click('Switch Steam to small-blue')
+    expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'revision-after-switch' })
+    expect(f.api.state).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes a legacy busy result once so the next switch does not require a manual refresh', async () => {
+    const f = await fixture()
+    f.api.switchAccount.mockResolvedValueOnce({ ...base, status: 'switching', busy: true })
+    f.api.state.mockResolvedValueOnce({ ...base, revision: 'revision-after-busy', status: 'awaiting-login', busy: false })
+    await f.click('Switch Steam to small-second')
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+    await f.click('Switch Steam to small-blue')
+    expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'revision-after-busy' })
+  })
+
+  it('refreshes once after a switch failure without automatically retrying the destructive operation', async () => {
+    const f = await fixture()
+    f.api.switchAccount.mockRejectedValueOnce({ code: 'STEAM_CACHE_CHANGED', message: 'synthetic-private-raw-error' })
+    f.api.state.mockResolvedValueOnce({ ...base, revision: 'revision-after-failure' })
+    await f.click('Switch Steam to small-second')
+    expect(f.api.switchAccount).toHaveBeenCalledOnce()
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    expect(text(f.root())).toContain('choose the account again')
+    expect(text(f.root())).not.toContain('synthetic-private')
+    await f.click('Switch Steam to small-blue')
+    expect(f.api.switchAccount).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: 'revision-after-failure' })
+  })
+
+  it('does not let a late post-switch refresh revive a hidden page', async () => {
+    const f = await fixture(), refreshed = deferred<SteamCachedAccountsSnapshot>()
+    f.api.switchAccount.mockResolvedValueOnce({ ...base, status: 'switching', busy: true })
+    f.api.state.mockReturnValueOnce(refreshed.promise)
+    await f.click('Switch Steam to small-second')
+    f.props.visible = false; f.render(); await f.settle()
+    refreshed.resolve({ ...base, revision: 'late-refresh', status: 'awaiting-login' }); await f.settle()
+    expect(text(f.root())).not.toContain('Blue account')
+    expect(f.root().props.hidden).toBe(true)
+  })
+
+  it('keeps the original error if the automatic recovery refresh also fails', async () => {
+    const f = await fixture()
+    f.api.switchAccount.mockRejectedValueOnce({ code: 'STEAM_CACHE_RECOVERY_REQUIRED' })
+    f.api.state.mockRejectedValueOnce(new Error('synthetic-refresh-private-error'))
+    await f.click('Switch Steam to small-second')
+    expect(f.api.state).toHaveBeenCalledTimes(2)
+    expect(f.api.switchAccount).toHaveBeenCalledOnce()
+    expect(text(f.root())).toContain('further switching has stopped')
+    expect(text(f.root())).not.toContain('synthetic-refresh-private-error')
+  })
+
+  it('prioritizes an incomplete-recovery snapshot over a retryable switch error', async () => {
+    const f = await fixture()
+    f.api.switchAccount.mockRejectedValueOnce({ code: 'STEAM_CACHE_CHANGED' })
+    f.api.state.mockResolvedValueOnce({ ...base, status: 'error', error: 'STEAM_CACHE_RECOVERY_REQUIRED' })
+    await f.click('Switch Steam to small-second')
+    expect(text(f.root())).toContain('Keep the recovery record')
+    expect(text(f.root())).not.toContain('choose the account again')
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(true)
+    expect(f.button('Refresh list').disabled).toBe(false)
+  })
+
   it('uses the same guarded menu for right-click without launching an account', async () => {
     const f = await fixture()
     const event = { preventDefault: vi.fn(), clientX: 500, clientY: 300 }
@@ -210,12 +342,40 @@ describe('Steam cached account panel', () => {
   it('sends only selected ID, revision and the chosen safe copy action', async () => {
     const f = await fixture()
     f.button('More actions for small-second').onClick({ currentTarget: { getBoundingClientRect: () => ({ right: 600, bottom: 400 }) } }); await f.settle()
-    await f.click('Copy SteamID')
+    await f.click('Copy SteamID64')
     expect(f.api.action).toHaveBeenCalledExactlyOnceWith({ steamId: base.accounts[1]!.steamId, revision: base.revision, action: 'copy-id' })
     expect(text(f.root())).toContain('Selected account information copied')
   })
 
-  it('routes offline launch through the existing native switch confirmation', async () => {
+  it('opens the selected userdata and copies the displayed SteamID64 directly without queuing a list refresh', async () => {
+    const f = await fixture(), folder = deferred<SteamCachedAccountActionResult>()
+    f.api.action.mockReturnValueOnce(folder.promise).mockResolvedValueOnce({ performed: true })
+    const open = f.button('Open userdata for small-second').onClick
+    open(); open(); await f.settle()
+    expect(f.api.action).toHaveBeenCalledExactlyOnceWith({ steamId: base.accounts[1]!.steamId, revision: base.revision, action: 'userdata' })
+    expect(f.button('Refresh list').disabled).toBe(false)
+    expect(f.button('Switch Steam to small-blue').disabled).toBe(false)
+    await f.click('Copy SteamID64 for small-blue')
+    expect(f.api.action).toHaveBeenLastCalledWith({ steamId: base.accounts[0]!.steamId, revision: base.revision, action: 'copy-id' })
+    folder.resolve({ performed: true, state: { ...base, accounts: [] } }); await f.settle()
+    expect(f.api.state).toHaveBeenCalledOnce()
+    expect(f.api.switchAccount).not.toHaveBeenCalled()
+    expect(f.button('Copy SteamID64 for small-blue').disabled).toBe(false)
+    expect(text(f.root())).toContain('Selected account information copied')
+    expect(text(f.root())).not.toContain('Opened the userdata folder')
+  })
+
+  it('reports a missing userdata location without retrying or replacing the displayed list', async () => {
+    const f = await fixture()
+    f.api.action.mockRejectedValueOnce({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE', message: 'synthetic-private-location' })
+    await f.click('Open userdata for small-second')
+    expect(text(f.root())).toContain('Could not open the selected location')
+    expect(text(f.root())).not.toContain('synthetic-private-location')
+    expect(f.api.state).toHaveBeenCalledOnce()
+    expect(f.api.action).toHaveBeenCalledOnce()
+  })
+
+  it('routes offline launch through the same immediate account switch', async () => {
     const f = await fixture()
     f.button('More actions for small-second').onClick({ currentTarget: { getBoundingClientRect: () => ({ right: 600, bottom: 400 }) } }); await f.settle()
     await f.click('Start in offline mode')
@@ -282,7 +442,7 @@ describe('Steam cached account panel', () => {
 
   it('does not claim Steam exited when game activity could not be verified', () => {
     const message = steamCachedAccountsError('STEAM_CACHE_ACTIVITY_UNAVAILABLE', (_zh, english) => english)
-    expect(message).toContain('Steam was not exited automatically')
+    expect(message).toContain('switching stopped')
     expect(message).toContain('check manually first')
   })
 })
@@ -303,7 +463,7 @@ describe('static local cache avatars', () => {
     vi.stubGlobal('IntersectionObserver', class { constructor(value: IntersectionObserverCallback) { callback = value } disconnect = disconnect; observe = observe })
     const avatar = vi.fn(async () => png)
     const api: SteamCachedAccountsApi = { state: async () => base, switchAccount: async () => base, avatar }
-    const props = { api, steamId: base.accounts[0]!.steamId, revision: base.revision, name: 'Synthetic', active: true }
+    const props = { api, steamId: base.accounts[0]!.steamId, revision: base.revision, name: 'Synthetic', active: true, cache: new Map() }
     let root: ReactElement<any>
     const render = () => {
       hooks.cursor = 0; root = SteamCachedAccountAvatar(props)
@@ -321,8 +481,45 @@ describe('static local cache avatars', () => {
     expect(nodes(root!).find(node => node.type === 'img')!.props.src).toBe(png)
     callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
     expect(avatar).toHaveBeenCalledOnce()
+    callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver)
+    render()
+    expect(nodes(root!).find(node => node.type === 'img')).toBeUndefined()
+    for (let i = 0; i < 5; i++) {
+      callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)
+      render()
+      expect(nodes(root!).find(node => node.type === 'img')!.props.src).toBe(png)
+      callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver)
+    }
+    expect(avatar).toHaveBeenCalledOnce()
     props.active = false; render()
     expect(disconnect).toHaveBeenCalled()
+    expect(nodes(root!).find(node => node.type === 'img')).toBeUndefined()
+  })
+
+  it('reuses an in-flight avatar lookup after re-entering view and reloads expired or different revisions', async () => {
+    vi.useFakeTimers()
+    let callback!: IntersectionObserverCallback
+    vi.stubGlobal('IntersectionObserver', class { constructor(value: IntersectionObserverCallback) { callback = value } disconnect() {} observe() {} })
+    const first = deferred<string | null>(), avatar = vi.fn(async (): Promise<string | null> => png).mockReturnValueOnce(first.promise)
+    const api: SteamCachedAccountsApi = { state: async () => base, switchAccount: async () => base, avatar }
+    const props = { api, steamId: base.accounts[0]!.steamId, revision: base.revision, name: 'Synthetic', active: true, cache: new Map() }
+    const render = () => {
+      hooks.cursor = 0
+      const root = SteamCachedAccountAvatar(props)
+      root.props.ref.current = {}
+      hooks.effects.splice(0).forEach(effect => effect())
+      return root
+    }
+    const show = (inView: boolean) => callback([{ isIntersecting: inView } as IntersectionObserverEntry], {} as IntersectionObserver)
+    render(); show(true); show(false); show(true)
+    expect(avatar).toHaveBeenCalledOnce()
+    first.resolve(png); await vi.advanceTimersByTimeAsync(0)
+    expect(nodes(render()).find(node => node.type === 'img')!.props.src).toBe(png)
+    show(false); await vi.advanceTimersByTimeAsync(60_001); show(true)
+    expect(avatar).toHaveBeenCalledTimes(2)
+    props.revision = 'new-list-revision'; render(); show(true)
+    expect(avatar).toHaveBeenCalledTimes(3)
+    expect(avatar).toHaveBeenLastCalledWith({ steamId: props.steamId, revision: props.revision })
   })
 
   it('does not create a lazy-load observer when the page is inactive', () => {

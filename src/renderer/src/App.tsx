@@ -219,7 +219,7 @@ export default function App(): React.JSX.Element {
         setSnapshot(current => current ? { ...current, energySavingEnabled: event.enabled, energySavingActive: event.active } : current)
         return
       }
-      if (backgroundUi.current && ['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged'].includes(event.type)) {
+      if (backgroundUi.current && ['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged', 'steamCompatibilityChanged'].includes(event.type)) {
         backgroundDirty.current = true
         return
       }
@@ -240,6 +240,7 @@ export default function App(): React.JSX.Element {
         else void controller.refresh()
       }
       if (event.type === 'updateChanged') setSnapshot((current) => current ? { ...current, updater: event.state } : current)
+      if (event.type === 'steamCompatibilityChanged') setSnapshot(current => current ? { ...current, steamCompatibility: event.state } : current)
       if (event.type === 'notice') pushToast(event.message, event.level)
     })
     return () => {
@@ -416,7 +417,7 @@ export default function App(): React.JSX.Element {
           <>
             <header className="topbar tools-topbar">
               <div><h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
-                <p>{tab === 'steam-accounts' ? t('选择客户端已缓存账号 · 正常退出并重开 Steam', 'Choose a cached client account · Exit and reopen Steam normally') : t('导入已有 maFile · 本机加密保存 · 显示 Steam Guard 验证码', 'Import an existing maFile · Encrypted local storage · Steam Guard codes')}</p></div>
+                <p>{tab === 'steam-accounts' ? t('双击客户端缓存账号 · 强制结束 Steam 后切换', 'Double-click a cached client account · Force-close Steam and switch') : t('导入已有 maFile · 本机加密保存 · 显示 Steam Guard 验证码', 'Import an existing maFile · Encrypted local storage · Steam Guard codes')}</p></div>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={!settingsOpen && !loginOpen} />

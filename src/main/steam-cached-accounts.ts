@@ -155,7 +155,8 @@ export interface SteamCachedAccountsOptions {
   readAutoLogin(): Promise<string | null>
   writeAutoLogin(value: string | null): Promise<void>
   launch(executable: string, accountName: string): Promise<void>
-  confirm(account: SteamCachedAccount, steamRunning: boolean, mode: 'online' | 'offline'): Promise<boolean>
+  confirm?(account: SteamCachedAccount, steamRunning: boolean, mode: 'online' | 'offline'): Promise<boolean>
+  beforeSwitch?(): Promise<void>
   assertIdle(): void
   assertGamesIdle?(): Promise<void>
   sleep?(ms: number): Promise<void>
@@ -170,6 +171,8 @@ export class SteamCachedAccountsService {
   private finished = Promise.resolve()
   private finish?: () => void
   private recoveryRequired = false
+  private executable: FileRecord | null = null
+  private stateVersion = 0
   private value: SteamCachedAccountsSnapshot = { revision: '', steamPath: null, accounts: [], steamRunning: false, busy: false, status: 'idle', error: null }
   constructor(private readonly options: SteamCachedAccountsOptions) {}
   hasWork(): boolean { return this.busy }
@@ -193,7 +196,13 @@ export class SteamCachedAccountsService {
     const root = resolve(configured)
     await directory(root); await directory(join(root, 'config'))
     const login = await regular(join(root, 'config', 'loginusers.vdf'))
-    const exe = await regular(join(root, 'steam.exe'), 64 * 1024 * 1024)
+    const executablePath = join(root, 'steam.exe')
+    const stat = await fs.lstat(executablePath)
+    const cached = this.executable
+    const exe = cached && cached.path === executablePath && stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 &&
+      stat.ino === cached.ino && stat.dev === cached.dev && stat.mtimeMs === cached.mtimeMs && stat.size === cached.bytes.length
+      ? cached : await regular(executablePath, 64 * 1024 * 1024)
+    this.executable = exe
     let config: FileRecord | null = null
     try { config = await regular(join(root, 'config', 'config.vdf'), 16 * 1024 * 1024) } catch (failure) { if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure }
     const accounts = parseSteamCachedAccounts(decode(login.bytes))
@@ -202,12 +211,16 @@ export class SteamCachedAccountsService {
   }
   async state(): Promise<SteamCachedAccountsSnapshot> {
     if (this.busy) return { ...this.value, busy: true }
+    const version = this.stateVersion
     try {
       await this.checkRecovery()
       const current = await this.read()
+      const steamRunning = await this.options.runtime.isRunning()
+      if (this.busy || version !== this.stateVersion) return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
       this.cache = { revision: current.revision }
-      this.value = { ...this.value, revision: current.revision, steamPath: current.root, accounts: current.accounts, steamRunning: await this.options.runtime.isRunning(), busy: false, error: null }
+      this.value = { ...this.value, revision: current.revision, steamPath: current.root, accounts: current.accounts, steamRunning, busy: false, error: null }
     } catch (failure) {
+      if (this.busy || version !== this.stateVersion) return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
       this.cache = null; this.value = { ...this.value, revision: '', accounts: [], steamPath: null, busy: false, status: 'error', error: failure instanceof DomainError ? failure.code as SteamCachedAccountsError : 'STEAM_CACHE_UNAVAILABLE' }
     }
     return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
@@ -218,9 +231,11 @@ export class SteamCachedAccountsService {
     if (!input || typeof input.revision !== 'string' || input.revision !== this.cache?.revision || !individual(input.steamId ?? '')) throw error('STEAM_CACHE_CHANGED')
     const mode = input.mode ?? 'online'
     if (mode !== 'online' && mode !== 'offline') throw error('STEAM_CACHE_INVALID')
-    this.options.assertIdle()
     if (!this.options.cipher.isAvailable()) throw error('STEAM_CACHE_UNAVAILABLE')
-    this.busy = true; this.value = { ...this.value, busy: true, status: 'switching', error: null }
+    const shown = this.value.accounts.find(account => account.steamId === input.steamId)
+    const shownRoot = this.value.steamPath
+    if (!shown || !shownRoot) throw error('STEAM_CACHE_CHANGED')
+    this.stateVersion++; this.busy = true; this.value = { ...this.value, busy: true, status: 'switching', error: null }
     this.finished = new Promise(resolve => { this.finish = resolve })
     let client: ScreenshotSteamClient | undefined, stoppedByUs = false, committed = false
     const changed: Array<{ file: FileRecord; digest: string }> = []
@@ -234,19 +249,17 @@ export class SteamCachedAccountsService {
     const ensureRecoveryStopped = async (): Promise<void> => { if (await this.options.runtime.isRunning()) throw error('STEAM_CACHE_CLIENT_CHANGED') }
     try {
       let current = await this.read()
-      if (current.revision !== input.revision) throw error('STEAM_CACHE_CHANGED')
       const target = current.accounts.find(value => value.steamId === input.steamId)
-      if (!target) throw error('STEAM_CACHE_CHANGED')
+      if (!target || target.accountName !== shown.accountName || !same(current.root, shownRoot)) throw error('STEAM_CACHE_CHANGED')
+      await this.options.beforeSwitch?.()
+      this.options.assertIdle()
       const running = await this.options.runtime.isRunning()
-      if (running) await this.options.assertGamesIdle?.()
-      if (!await this.options.confirm({ ...target }, running, mode)) { this.value.status = 'cancelled'; return { ...this.value, busy: false } }
       this.options.assertIdle()
       if (this.closing) throw error('STEAM_CACHE_BUSY')
       if (running) {
-        await this.options.assertGamesIdle?.()
         client = await this.options.runtime.resolveRunningClient(current.root)
         await this.options.runtime.requestShutdown(client); stoppedByUs = true
-        const end = (this.options.now ?? Date.now)() + Math.min(60000, this.options.exitTimeoutMs ?? 60000)
+        const end = (this.options.now ?? Date.now)() + Math.min(15000, this.options.exitTimeoutMs ?? 15000)
         while (await this.options.runtime.isRunning()) {
           if ((this.options.now ?? Date.now)() >= end) throw error('STEAM_CACHE_EXIT_UNCONFIRMED')
           await (this.options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(500)
@@ -278,9 +291,9 @@ export class SteamCachedAccountsService {
       await this.options.writeAutoLogin(selected.accountName)
       await ensureStopped(); await matches(current.exe)
       await this.options.launch(current.exe.path, selected.accountName)
-      committed = true; this.cache = null
+      committed = true
       await saveRecovery(this.options.recoveryPath, recovery, false, recovery)
-      this.value = { ...this.value, revision: '', status: 'awaiting-login', error: null, steamRunning: true }
+      this.value = { ...this.value, status: 'awaiting-login', error: null, steamRunning: true }
     } catch (failure) {
       let restored = !committed
       if (!committed && (changed.length || registryChanged)) {
@@ -306,7 +319,14 @@ export class SteamCachedAccountsService {
         : code === 'SCREENSHOT_STEAM_SHUTDOWN_FAILED' ? 'STEAM_CACHE_EXIT_UNCONFIRMED'
         : code.startsWith('SCREENSHOT_STEAM_') ? 'STEAM_CACHE_CLIENT_CHANGED'
         : code.startsWith('STEAM_CACHE_') ? code as SteamCachedAccountsError : 'STEAM_CACHE_WRITE_FAILED' }
-    } finally { this.busy = false; this.value.busy = false; this.finish?.(); this.finish = undefined }
+    } finally {
+      try {
+        const current = await this.read()
+        this.cache = { revision: current.revision }
+        this.value = { ...this.value, revision: current.revision, steamPath: current.root, accounts: current.accounts }
+      } catch { this.cache = null; this.value.revision = '' }
+      this.busy = false; this.value.busy = false; this.finish?.(); this.finish = undefined
+    }
     return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
   }
 }

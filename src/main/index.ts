@@ -10,7 +10,10 @@ import { applyPendingDataImport, discardPreparedDataImport, prepareDataImport, q
 import { SteamService, publicErrorMessage } from './steam-service'
 import { createSteamNetworkSession } from './steam-network-session'
 import { GameStatusService, createGameStatusSteamClient } from './game-status-service'
-import { NativePresenceBroker } from './native-presence-broker'
+import { NativePresenceBroker, discoverNativePresenceBinding } from './native-presence-broker'
+import { SteamCompatibilityManager } from './steam-compatibility'
+import type { SteamCompatibilityResolver } from './steam-compatibility-launch'
+import bundledSteamCompatibility from '../../resources/steam-compatibility/catalog.signed.json'
 import { NativeGameStatusClient, detectNativeGameStatusContext } from './native-game-status-client'
 import { createLiveNativeContextDetector } from './native-context-strategy'
 import { createVerifiedNativeContextDetector } from './native-context-resolver'
@@ -59,9 +62,11 @@ import { PersonaLockService } from './persona-lock-service'
 import { connectNativePersona, hasNativePersonaWork, shutdownNativePersonaSessions } from './persona-lock-client'
 import type { PersonaLockAction, PersonaLockStart } from '../shared/persona-lock'
 import { SteamCachedAccountsService } from './steam-cached-accounts'
-import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount, assertSteamCachedGamesIdle } from './steam-cached-accounts-runtime'
-import type { SteamCachedAccountSwitch, SteamCachedAccountAction, SteamCachedAccountsSnapshot } from '../shared/steam-cached-accounts'
-import { createStaticSteamAvatarCache, steamUserdataDirectory, publishSteamProfileShortcut, steamProfileShortcutTarget } from './steam-cache-profile-tools'
+import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount } from './steam-cached-accounts-runtime'
+import { createSteamCachedSwitchRuntime } from './steam-cached-switch-runtime'
+import { isSteamCachedAccountQuickAction, type SteamCachedAccountSwitch, type SteamCachedAccountAction, type SteamCachedAccountActionResult, type SteamCachedAccountsSnapshot } from '../shared/steam-cached-accounts'
+import { createStaticSteamAvatarCache, publishSteamProfileShortcut, steamProfileShortcutTarget } from './steam-cache-profile-tools'
+import { runSteamCachedAccountQuickAction } from './steam-cached-account-quick-actions'
 import { SteamAuthenticatorService, queryAnonymousSteamTime } from './steam-authenticator'
 import { SteamAuthenticatorConfirmationsService } from './steam-authenticator-confirmations'
 import { SteamAuthenticatorConfirmationSafetyJournal } from './steam-authenticator-confirmation-journal'
@@ -97,6 +102,9 @@ let queue: BatchQueue
 let commentScans: CommentScanQueue
 let diagnostics: RuntimeDiagnostics | undefined
 let nativePresenceForQuit: NativePresenceBroker | undefined
+let steamCompatibility: SteamCompatibilityManager | undefined
+const resolveSteamCompatibility: SteamCompatibilityResolver = (sha256, capability) => steamCompatibility?.ensure(sha256, capability) ?? Promise.resolve(null)
+const isSteamCompatibilityRevoked = (sha256: string): boolean => steamCompatibility?.isRevoked(sha256) === true
 let recoveringRenderer = false
 let updateStartupConfirmation: Promise<unknown> | undefined
 let shuttingDown = false
@@ -163,7 +171,7 @@ const quitDrain = new QuitDrain({
     () => { void statusCopy?.invalidate().catch(() => {}) }
   ],
   drain: async () => {
-    const results = await Promise.allSettled([(async () => { try { await authenticatorEnrollment?.shutdown() } finally { authenticatorMobile?.dispose() } })(), cachedAccounts?.shutdown(), (async () => { await personaLock?.shutdown(); await shutdownNativePersonaSessions() })(), gameStatus?.shutdown() ?? nativePresenceForQuit?.shutdown(), localAppSimulation?.shutdown(), statusCopy?.shutdown(), screenshotApiHost?.shutdown(), shutdownScreenshotIdentityReads()])
+    const results = await Promise.allSettled([steamCompatibility?.shutdown(), (async () => { try { await authenticatorEnrollment?.shutdown() } finally { authenticatorMobile?.dispose() } })(), cachedAccounts?.shutdown(), (async () => { await personaLock?.shutdown(); await shutdownNativePersonaSessions() })(), gameStatus?.shutdown() ?? nativePresenceForQuit?.shutdown(), localAppSimulation?.shutdown(), statusCopy?.shutdown(), screenshotApiHost?.shutdown(), shutdownScreenshotIdentityReads()])
     const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failed) throw failed.reason
   },
@@ -244,7 +252,15 @@ app.whenReady().then(async () => {
   }, { createNetwork: () => createSteamNetworkSession(event => diagnostics?.networkEvent(event)),
     onDiagnostic: (event) => diagnostics?.sessionEvent(event), onLoginDiagnostic: event => diagnostics?.loginEvent(event) })
   queue = new BatchQueue(store, steam, emit)
+  steamCompatibility = new SteamCompatibilityManager({
+    currentVersion: app.getVersion(), cacheDirectory: join(app.getPath('userData'), 'steam-compatibility'),
+    preferences: () => store.getUpdatePreferences(), fetchImpl: createUpdateFetch(options => net.request(options)),
+    bundledEnvelope: JSON.stringify(bundledSteamCompatibility),
+    onStateChange: state => emit({ type: 'steamCompatibilityChanged', state })
+  })
   const nativePresence = new NativePresenceBroker({
+    resolveCompatibility: resolveSteamCompatibility,
+    isCompatibilityRevoked: isSteamCompatibilityRevoked,
     workerDirectory: app.isPackaged ? join(process.resourcesPath, 'native-presence') : join(app.getAppPath(), 'resources', 'native-presence'),
     onContextLost: () => gameStatus.invalidateLiveContext(),
     onLifecycle: event => diagnostics?.nativePresenceEvent(event)
@@ -255,7 +271,10 @@ app.whenReady().then(async () => {
     createLocalClient: steamId => {
       const verified = createVerifiedNativeContextDetector(steamId,
         app.isPackaged ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
-          : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe'))
+          : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe'), {
+          discover: context => discoverNativePresenceBinding(context, { resolveCompatibility: resolveSteamCompatibility }),
+          readIdentity: (root, worker, options) => readScreenshotActiveUser(root, worker, { ...options, resolveCompatibility: resolveSteamCompatibility })
+        })
       return new NativeGameStatusClient({ broker: nativePresence, steamId,
         detectContext: createLiveNativeContextDetector(detectNativeGameStatusContext, verified),
         cancelContextDetection: () => verified.cancel(),
@@ -273,6 +292,8 @@ app.whenReady().then(async () => {
     draftPath: join(app.getPath('userData'), 'game-status-drafts.json')
   })
   localAppSimulation = new LocalAppSimulationService({
+    resolveCompatibility: resolveSteamCompatibility,
+    isCompatibilityRevoked: isSteamCompatibilityRevoked,
     getWorkerPath: () => app.isPackaged
       ? join(process.resourcesPath, 'local-app-simulation', 'local-app-host-x64.exe')
       : join(app.getAppPath(), 'resources', 'local-app-simulation', 'local-app-host-x64.exe'),
@@ -422,35 +443,24 @@ app.whenReady().then(async () => {
       requireAuthenticatorVisible(); return choice.response === 1 && choice.checkboxChecked
     }
   })
-  cachedAccounts = new SteamCachedAccountsService({ getSteamPath: readSteamCachedRoot, runtime: createScreenshotSteamRuntime(), cipher: createSecretCipher(),
+  cachedAccounts = new SteamCachedAccountsService({ getSteamPath: readSteamCachedRoot, runtime: createSteamCachedSwitchRuntime(), cipher: createSecretCipher(),
     recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: readSteamAutoLogin,
-    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, assertIdle: ensureSteamSwitchIdle, assertGamesIdle: assertSteamCachedGamesIdle,
-    confirm: async (account, running, mode) => {
-      if (!mainWindow || mainWindow.isDestroyed()) return false
-      const en = store.getLanguage() === 'en'
-      const result = await dialog.showMessageBox(mainWindow, { type: 'warning',
-        title: en ? 'Switch the Steam client account?' : '切换 Steam 客户端账号？',
-        message: `${account.displayName} (${account.accountName})\nSteamID ${account.steamId}\n${mode === 'offline' ? en ? 'Offline startup' : '离线启动' : en ? 'Online startup' : '在线启动'}`,
-        detail: en ? `${running ? 'Steam will exit normally and reopen. ' : 'Steam will be opened. '}The selected account becomes the startup account and an existing account-chooser prompt is disabled. Cached credentials stay with Steam; a password or Steam Guard check may still be required. The toolbox account and mobile authenticator are not switched. No games or Steam processes will be force-killed`
-          : `${running ? 'Steam 会正常退出并重新打开' : '将打开 Steam'}，设为所选启动账号，并关闭已有的每次启动账号选择提示。登录凭据仍由 Steam 保存；缓存失效时仍需密码或 Steam Guard 验证。不会切换工具箱账号或手机令牌，不会强杀 Steam 或游戏` + (mode === 'offline' ? '\n离线启动仅在 Steam 已有可用离线凭据时有效，不会绕过登录或游戏许可' : ''),
-        buttons: en ? ['Cancel', 'Switch Steam account'] : ['取消', '切换 Steam 账号'], defaultId: 0, cancelId: 0, noLink: true })
-      return result.response === 1
-    }
+    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch
   })
   screenshotImageAdapter = new ScreenshotBrowserImageAdapter()
   screenshotService = new SteamScreenshotService({ imageAdapter: screenshotImageAdapter,
     findSteamPaths: discoverScreenshotSteamPaths, isSteamRunning: isSteamClientRunning })
-  screenshotApiHost = new ScreenshotApiHost({ workerPath: () => app.isPackaged
+  screenshotApiHost = new ScreenshotApiHost({ resolveCompatibility: resolveSteamCompatibility, isCompatibilityRevoked: isSteamCompatibilityRevoked, workerPath: () => app.isPackaged
     ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
     : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe') })
   screenshotImport = new ScreenshotImport({ service: screenshotService, runtime: createScreenshotSteamRuntime(),
     localImport: new ScreenshotLocalImport({ service: screenshotService,
       readActiveUser: steamPath => readScreenshotActiveUser(steamPath, app.isPackaged
         ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
-        : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe')) }),
+        : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe'), { resolveCompatibility: resolveSteamCompatibility }) }),
     liveImport: new ScreenshotLiveImport({ service: screenshotService,
       directory: join(app.getPath('userData'), 'screenshot-live-imports'),
-      discoverContext: discoverScreenshotApiContext,
+      discoverContext: (root, user, appId) => discoverScreenshotApiContext(root, user, appId, { resolveCompatibility: resolveSteamCompatibility }),
       createHost: () => screenshotApiHost!,
       progress: phase => emit({ type: 'screenshotImportProgress', phase }) }),
     assertRestartAllowed: mode => {
@@ -796,6 +806,8 @@ function createWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  handle('steamCompatibility:state', () => steamCompatibility!.getState())
+  handle('steamCompatibility:check', () => steamCompatibility!.check())
   handle('windowUi:state', getWindowUiState)
   handle('windowUi:minimize', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize() })
   handle('windowUi:toggleMaximize', () => { if (mainWindow && !mainWindow.isDestroyed()) { if (mainWindow.isMaximized()) mainWindow.unmaximize(); else mainWindow.maximize() } })
@@ -1376,22 +1388,17 @@ function decorateCachedProfiles(state: SteamCachedAccountsSnapshot): SteamCached
 
 async function readCachedProfiles(): Promise<SteamCachedAccountsSnapshot> { return decorateCachedProfiles(await cachedAccounts!.state()) }
 
-async function cachedProfileAction(input: SteamCachedAccountAction) {
+async function cachedProfileAction(input: SteamCachedAccountAction): Promise<SteamCachedAccountActionResult> {
+  if (isSteamCachedAccountQuickAction(input?.action)) return runSteamCachedAccountQuickAction(input, input.action, {
+    accounts: cachedAccounts!, copy: text => clipboard.writeText(text),
+    openProfile: url => shell.openExternal(url), openDirectory: path => shell.openPath(path)
+  })
   if (cachedAccounts?.hasWork()) throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
   const state = await cachedAccounts!.state()
   if (!input || input.revision !== state.revision) throw new DomainError('STEAM_CACHE_CHANGED', 'STEAM_CACHE_CHANGED')
-  const { root, account } = cachedAccounts!.peekAccount(input.steamId, input.revision)
+  const { account } = cachedAccounts!.peekAccount(input.steamId, input.revision)
   let performed = true
   switch (input.action) {
-    case 'copy-id': clipboard.writeText(account.steamId); break
-    case 'copy-login': clipboard.writeText(account.accountName); break
-    case 'copy-name': clipboard.writeText(account.displayName); break
-    case 'profile': await shell.openExternal(`https://steamcommunity.com/profiles/${account.steamId}/`); break
-    case 'userdata': {
-      const path = await steamUserdataDirectory(root, account.steamId)
-      if (await shell.openPath(path)) throw new DomainError('STEAM_CACHE_ACTION_UNAVAILABLE', 'STEAM_CACHE_ACTION_UNAVAILABLE')
-      break
-    }
     case 'note': {
       if (typeof input.note !== 'string' || input.note.length > 80 || /[\p{Cc}\p{Cf}]/u.test(input.note)) throw new DomainError('STEAM_CACHE_INVALID', 'STEAM_CACHE_INVALID')
       const previous = store.getSteamCacheProfilePreferences()[account.steamId] ?? {}
@@ -1432,7 +1439,7 @@ async function runPendingSteamShortcut(): Promise<void> {
     const result = await cachedAccounts.switchAccount({ steamId: id, revision: state.revision, mode: 'online' })
     if (result.error && mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, { type: 'info',
       message: store.getLanguage() === 'en' ? 'The Steam switch did not complete; open the account-switcher page to check its reason' : 'Steam 账号切换未完成，请打开账号切换页查看原因' })
-  } catch { /* A shortcut never bypasses the normal confirmation or safety gates. */ }
+  } catch { /* A shortcut retains the same ownership and transaction checks as the account page. */ }
 }
 
 function requireTaskAccount(accountId: string): void {
@@ -1497,6 +1504,15 @@ async function readAuthenticatorServerTime(): Promise<number> {
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 8000)
   try { return await queryAnonymousSteamTime(authenticatorTimeNetwork.fetch, controller.signal) }
   finally { clearTimeout(timer); controller.abort() }
+}
+
+async function prepareSteamCachedSwitch(): Promise<void> {
+  if (shuttingDown || installInProgress || dataImportInProgress || screenshotImportInProgress || screenshotPresenceOperations > 0 || accountTransition.active ||
+      screenshotApiHost?.hasClientWork() || hasScreenshotIdentityWork() || hasNativePersonaWork() || personaLock?.state().busy || personaLock?.state().status === 'locked') {
+    throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
+  }
+  await Promise.all([gameStatus.retireConnection(), localAppSimulation?.invalidate('context-change'), statusCopy?.invalidate()])
+  ensureSteamSwitchIdle()
 }
 
 function ensureSteamSwitchIdle(): void {
@@ -1564,6 +1580,7 @@ function getSnapshot(): AppSnapshot {
     windowCloseMode: store.getWindowCloseMode(),
     energySavingActive,
     updater: updater.getState(),
+    steamCompatibility: steamCompatibility?.getState(),
     updatePreferences: store.getUpdatePreferences(),
     security: {
       secretStorageAvailable: secretInfo.available,

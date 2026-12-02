@@ -16,6 +16,8 @@ const { inspectScreenshotImportHost, screenshotImportHostBuildPlan, buildScreens
 const project = fileURLToPath(new URL('../', import.meta.url))
 const source = join(project, 'scripts', 'screenshot-import-host.cs')
 const code = readFileSync(source, 'utf8')
+const profileSource = join(project, 'scripts', 'steam-public-interface-profiles.cs')
+const profiles = readFileSync(profileSource, 'utf8')
 const compiler = join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
 const directories: string[] = []
 function temporary(): string { const path = mkdtempSync(join(tmpdir(), 'screenshot-import-host-test-')); directories.push(path); return path }
@@ -35,19 +37,21 @@ function pe(): Buffer {
 
 describe('screenshot native host build and static safety', () => {
   it('pins the successful public-client screenshot ABI and only the reviewed DLL', () => {
-    expect(code).toContain('253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc')
+    expect(profiles).toContain('253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc')
     expect(code).toContain('args.Length == 9')
-    expect(code).toContain('args[1] == SupportedHash && Hash(b.Dll) == SupportedHash')
+    expect(code).toContain('SteamPublicProfile.TrySelect(args[1], out b.Profile) && b.Profile.Supports("screenshots") && Hash(b.Dll) == b.Profile.Hash')
     expect(code).toContain('b.ValidateDll()')
-    expect(code).toContain('Marshal.ReadIntPtr(instance) == Address(vtableRva)')
-    expect(code).toContain('pointer == Address(functionRva)')
+    expect(code).toContain('Marshal.ReadIntPtr(instance) == Address(expected.VtableRva)')
+    expect(code).toContain('SteamPublicProfile.Matches(module, Marshal.ReadIntPtr(instance), pointer, expected)')
     expect(code).toContain('STEAMSCREENSHOTS_INTERFACE_VERSION003')
-    expect(code).toContain('0x130c7d8, 12, 0x720260')
-    expect(code).toContain('0x130c7d8, 18, 0x7203d0')
-    expect(code).toContain('0x1315640, 1, 0x729900')
-    expect(code).toContain('"Steam_BGetCallback", 0x984d00')
-    expect(code).toContain('"Steam_FreeLastCallback", 0x984d30')
-    expect(code).toContain('"Steam_ReleaseThreadLocalMemory", 0x984db0')
+    expect(code).toContain('Method<UserInterface>(client, SteamPublicMethod.GetGeneric)')
+    expect(code).toContain('Method<UserInterface>(client, SteamPublicMethod.GetScreenshots)')
+    expect(profiles).toContain('0x130c7d8, 18, 0x7203d0')
+    expect(profiles).toContain('0x1315640, 1, 0x729900')
+    expect(profiles).toContain('"Steam_BGetCallback", 0x984d00')
+    expect(profiles).toContain('"Steam_FreeLastCallback", 0x984d30')
+    expect(profiles).toContain('"Steam_ReleaseThreadLocalMemory", 0x984db0')
+    expect(code).toContain('SteamPublicProfile.ConfigureArguments(args, true)')
   })
 
   it('uses only local process environment and validates the exact owner, Steam instance, identity and license', () => {
@@ -72,7 +76,7 @@ describe('screenshot native host build and static safety', () => {
     expect(identity).toContain('Environment.SetEnvironmentVariable("SteamAppId", "0", EnvironmentVariableTarget.Process)')
     expect(identity).toContain('Environment.SetEnvironmentVariable("SteamGameId", "0", EnvironmentVariableTarget.Process)')
     expect(identity).toContain('"SteamUser023"')
-    expect(identity).toContain('0x1319808, 2, 0x722c80')
+    expect(identity).toContain('Method<SteamId>(user, SteamPublicMethod.SteamId)')
     expect(identity).toContain('steamId(user, result) == result')
     for (const forbidden of ['CheckActivity', 'SteamUtils', 'STEAMAPPS', 'SteamFriends', 'SCREENSHOTS', 'AddScreenshot', 'ImageSource', 'licensed(', 'nextCallback', 'add(']) expect(identity).not.toContain(forbidden)
     expect(code).toContain('first == second && first > SteamIdBase')
@@ -139,6 +143,7 @@ describe('screenshot native host build and static safety', () => {
   it('builds a bounded x64 PE with only the expected framework references and no execution', () => {
     const root = temporary(); mkdirSync(join(root, 'scripts'))
     writeFileSync(join(root, 'scripts', 'screenshot-import-host.cs'), 'fixture source')
+    writeFileSync(join(root, 'scripts', 'steam-public-interface-profiles.cs'), 'fixture profiles')
     const csc = join(root, 'fixture-csc.exe'); writeFileSync(csc, 'fixture compiler; never execute')
     const run = vi.fn((_compiler: string, args: readonly string[]) => { writeFileSync(args.find(value => value.startsWith('/out:'))!.slice(5), pe()); return { status: 0 } })
     const options = { root, platform: 'win32', windowsDirectory: root, compiler: csc, run: run as unknown as typeof spawnSync }
@@ -253,7 +258,7 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('compiled
   beforeAll(() => {
     const directory = temporary(); fixture = join(directory, 'fixture.exe')
     const harness = join(directory, 'fixture.cs'); writeFileSync(harness, fixtureSource)
-    const result = spawnSync(compiler, ['/nologo', '/platform:x64', '/target:exe', '/main:ScreenshotHostFixture', '/optimize+', '/debug-', '/warnaserror+', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', `/out:${fixture}`, source, harness], { windowsHide: true, encoding: 'utf8', timeout: 30000 })
+    const result = spawnSync(compiler, ['/nologo', '/platform:x64', '/target:exe', '/main:ScreenshotHostFixture', '/optimize+', '/debug-', '/warnaserror+', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', `/out:${fixture}`, source, profileSource, harness], { windowsHide: true, encoding: 'utf8', timeout: 30000 })
     expect(result.status, result.stdout + result.stderr).toBe(0)
   })
   function run(mode = 'confirmed', lines: string[] = []) {

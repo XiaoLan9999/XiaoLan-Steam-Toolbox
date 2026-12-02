@@ -1,6 +1,6 @@
 import type { AppEvent } from '../shared/types'
 
-const REFRESH_EVENTS = new Set<AppEvent['type']>(['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged'])
+const REFRESH_EVENTS = new Set<AppEvent['type']>(['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged', 'steamCompatibilityChanged'])
 
 export class BackgroundUiEvents {
   private background = false

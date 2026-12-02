@@ -4,6 +4,7 @@ import { useI18n } from '../i18n'
 import { unwrap } from '../ui'
 import { applyTheme, normalizeTheme, type Theme } from '../theme'
 import { UpdatePanel } from './UpdatePanel'
+import { SteamCompatibilityPanel } from './SteamCompatibilityPanel'
 import type { RunAction } from './types'
 import type { WindowCloseMode } from '../../../shared/window-lifecycle'
 
@@ -118,6 +119,7 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
       <small>{t('不会结束 Steam、游戏或主界面进程，也不强制清空缓存。实际内存节省取决于已打开的工具和图片',
         'Steam, games and the main interface stay open; caches are not forcibly cleared. Actual memory savings depend on the tools and images in use')}</small>
       <fieldset className="settings-update-controls" disabled={busy}><UpdatePanel state={snapshot.updater} preferences={snapshot.updatePreferences} runAction={runAction} /></fieldset>
+      <fieldset className="settings-update-controls" disabled={busy}><SteamCompatibilityPanel state={snapshot.steamCompatibility} runAction={runAction} /></fieldset>
       <h3>{t('数据备份与迁移', 'Backup and migration')}</h3>
       <p>{t('导出为完整的 SQLite 数据备份，包含账号资料、分组、黑名单、好友历史、检查任务、草稿和发送记录，不导出密码或自动登录令牌',
         'Exports a complete SQLite backup of accounts, groups, blacklists, friend history, checks, drafts and deliveries, without passwords or login tokens')}</p>

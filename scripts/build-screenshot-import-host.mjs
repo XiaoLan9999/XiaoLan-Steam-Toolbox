@@ -17,16 +17,16 @@ export function screenshotImportHostBuildPlan({ root = projectRoot, platform = p
   const candidates = [join(windowsDirectory, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), join(windowsDirectory, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')]
   const executable = compiler || candidates.find(existsSync)
   if (!executable || !isAbsolute(executable)) throw new Error('Windows .NET Framework 4 C# compiler not found')
-  return { root, compiler: executable, source: join(root, 'scripts', 'screenshot-import-host.cs'), outputDirectory, fileName: 'screenshot-import-host-x64.exe' }
+  return { root, compiler: executable, source: join(root, 'scripts', 'screenshot-import-host.cs'), profileSource: join(root, 'scripts', 'steam-public-interface-profiles.cs'), outputDirectory, fileName: 'screenshot-import-host-x64.exe' }
 }
 export function buildScreenshotImportHost(options = {}) {
   const { run = spawnSync, ...planOptions } = options
   const plan = screenshotImportHostBuildPlan(planOptions)
-  for (const path of [plan.source, plan.compiler]) if (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) throw new Error('Screenshot import host build inputs must be regular files')
+  for (const path of [plan.source, plan.profileSource, plan.compiler]) if (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) throw new Error('Screenshot import host build inputs must be regular files')
   mkdirSync(plan.outputDirectory, { recursive: true })
   const temporary = join(plan.outputDirectory, `host-${randomBytes(12).toString('hex')}.tmp.exe`)
   try {
-    const result = run(plan.compiler, ['/nologo', '/platform:x64', '/target:exe', '/optimize+', '/debug-', '/warnaserror+', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', `/out:${temporary}`, plan.source], { cwd: plan.root, windowsHide: true, encoding: 'utf8', timeout: 120000, maxBuffer: 1024 * 1024 })
+    const result = run(plan.compiler, ['/nologo', '/platform:x64', '/target:exe', '/optimize+', '/debug-', '/warnaserror+', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', `/out:${temporary}`, plan.source, plan.profileSource], { cwd: plan.root, windowsHide: true, encoding: 'utf8', timeout: 120000, maxBuffer: 1024 * 1024 })
     if (result.error || result.status !== 0) throw new Error('Screenshot import host compilation failed')
     if (!lstatSync(temporary).isFile() || lstatSync(temporary).isSymbolicLink()) throw new Error('Screenshot import host compiler output must be a regular file')
     const metadata = inspectScreenshotImportHost(readFileSync(temporary))

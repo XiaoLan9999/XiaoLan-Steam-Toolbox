@@ -1,5 +1,6 @@
 import type { BatchRecipientActivity, BatchSummary, DeliveryStatus } from '../../../shared/types'
 import { useI18n, type Translate } from '../i18n'
+import { formatBatchDateTime } from '../batch-date-format'
 import './batch-activity.css'
 
 function deliveryLabel(recipient: BatchRecipientActivity, t: Translate): string {
@@ -19,7 +20,7 @@ function deliveryLabel(recipient: BatchRecipientActivity, t: Translate): string 
 
 function Recipient({ value, compact = false }: { value: BatchRecipientActivity; compact?: boolean }): React.JSX.Element {
   const { language, t } = useI18n()
-  const recordedAt = value.recordedAt && Number.isFinite(Date.parse(value.recordedAt)) ? value.recordedAt : null
+  const recordedTime = compact ? null : formatBatchDateTime(value.recordedAt, language)
   const ordinal = Number.isSafeInteger(value.ordinal) && value.ordinal > 0 ? value.ordinal : null
   return <div className={`batch-activity-recipient result-${value.status}`}>
     <div className="batch-activity-person">
@@ -29,10 +30,8 @@ function Recipient({ value, compact = false }: { value: BatchRecipientActivity; 
     <span className="batch-activity-steam-id">SteamID: <bdi>{value.friendSteamId}</bdi></span>
     <strong className="batch-activity-result">{deliveryLabel(value, t)}</strong>
     {(!compact || value.remoteCommentId) && <div className="batch-activity-record">
-      {!compact && <span>{t('记录时间', 'Recorded at')}: {recordedAt
-        ? <time dateTime={recordedAt}>{new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-          year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-        }).format(new Date(recordedAt))}</time>
+      {!compact && <span>{t('记录时间', 'Recorded at')}: {recordedTime !== null
+        ? <time dateTime={value.recordedAt ?? undefined}>{recordedTime}</time>
         : t('未记录', 'Not recorded')}</span>}
       <span>{t('留言编号', 'Comment ID')}: {value.remoteCommentId ? <bdi>#{value.remoteCommentId}</bdi> : t('未记录', 'Not recorded')}</span>
     </div>}

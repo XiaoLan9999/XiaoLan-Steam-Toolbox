@@ -110,7 +110,7 @@ describe('safe live-game read diagnostics', () => {
     expect(state.live).toBeNull(); expect(f.client.writes).toEqual([]); expectSafe([state, f.changes])
   })
 
-  it.each([['array', [PRIVATE]], ['other', 123], ['other', PRIVATE]] as const)('classifies malformed presence kind %s without echoing its value', async (kind, raw) => {
+  it.each([['array', [PRIVATE]], ['other', 123], ['other', PRIVATE], ['other', 0], ['other', false], ['other', '']] as const)('classifies malformed presence kind %s without echoing its value', async (kind, raw) => {
     const f = fixture(); f.client.onRead = async () => f.client.response(raw)
     await failure(f.service.observeLive(f.action()), 'GAME_STATUS_RP_INVALID')
     expect(f.service.state().presenceRead).toMatchObject({ presenceKind: kind, valueCount: 0, nonStringValues: 0 })

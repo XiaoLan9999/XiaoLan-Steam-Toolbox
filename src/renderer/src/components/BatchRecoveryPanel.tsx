@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { COMMENT_POST_UNCERTAIN_MESSAGE, LEGACY_COMMENT_POST_REVIEW_MESSAGE, MAX_ACCESS_DENIED_RETRIES, MAX_BATCH_RETRIES } from '../../../shared/batch-retry-policy'
 import { localizeMessage } from '../../../shared/localization'
 import type { BatchStopCode, BatchSummary, SteamFriendCommenterApi } from '../../../shared/types'
-import { useI18n, type Translate } from '../i18n'
+import { useI18n, type Language, type Translate } from '../i18n'
+import { formatBatchDateTime } from '../batch-date-format'
 import { unwrap } from '../ui'
 import { useVisibleTick } from '../use-visible-tick'
 import type { RunAction } from './types'
@@ -77,11 +78,8 @@ function stopSource(code: BatchStopCode | null, t: Translate): string {
   return t('历史记录', 'Saved history')
 }
 
-function timestamp(value: string | null, language: string): string {
-  if (!value || !Number.isFinite(Date.parse(value))) return language === 'en' ? 'Not recorded' : '未记录'
-  return new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-  }).format(new Date(value))
+function timestamp(value: string | null, language: Language): string {
+  return formatBatchDateTime(value, language) ?? (language === 'en' ? 'Not recorded' : '未记录')
 }
 
 export function BatchRecoveryPanel({ batch, authenticated, otherTaskActive = false, disabled = false, runAction }: {

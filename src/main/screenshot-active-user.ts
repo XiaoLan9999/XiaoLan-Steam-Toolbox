@@ -5,6 +5,8 @@ import type { Stats } from 'node:fs'
 import { isAbsolute, resolve, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import { DomainError } from '../shared/domain'
+import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
+import type { SteamCompatibilityLaunchProfile } from '../shared/steam-compatibility'
 
 const CLIENT_HASH = '253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc'
 const STEAM_ID_BASE = 76_561_197_960_265_728n
@@ -43,6 +45,7 @@ export interface ScreenshotActiveUserDependencies {
   timeoutMs: number
   exitTimeoutMs: number
   signal?: AbortSignal
+  resolveCompatibility?: SteamCompatibilityResolver
 }
 
 async function inspectProcess(): Promise<unknown> {
@@ -77,10 +80,10 @@ function isX64Pe(bytes: Buffer): boolean {
   return pe >= 64 && pe <= bytes.length - 26 && bytes.readUInt32LE(pe) === 0x4550 && bytes.readUInt16LE(pe + 4) === 0x8664 && bytes.readUInt16LE(pe + 24) === 0x20b
 }
 
-function readIdentity(worker: string, context: ScreenshotActiveProcess, dll: string, deps: ScreenshotActiveUserDependencies): Promise<string> {
+function readIdentity(worker: string, context: ScreenshotActiveProcess, dll: string, deps: ScreenshotActiveUserDependencies, clientSha256: string, compatibility?: SteamCompatibilityLaunchProfile | null): Promise<string> {
   return new Promise((accept, decline) => {
     if (deps.signal?.aborted) { decline(unavailable()); return }
-    const child = deps.spawn(worker, ['--read-current-user', dll, CLIENT_HASH, String(context.steamPid), context.steamStartTicks, String(context.ownerPid), context.ownerStartTicks])
+    const child = deps.spawn(worker, ['--read-current-user', dll, clientSha256, String(context.steamPid), context.steamStartTicks, String(context.ownerPid), context.ownerStartTicks, ...steamCompatibilityArguments(compatibility)])
     activeReads.add(child)
     let text = '', stdoutBytes = 0, stderrBytes = 0, identity: string | undefined, cleanup = false, failed = false, settled = false
     let exitTimer: ReturnType<typeof setTimeout> | undefined
@@ -177,7 +180,11 @@ export async function readScreenshotActiveUser(steamPath: string, workerPath: st
     checkCurrent()
     const after = await deps.lstat(dll)
     checkCurrent()
-    if (bytes.length !== before.size || before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || before.size !== after.size || !isX64Pe(bytes) || deps.digest(bytes) !== CLIENT_HASH) throw unavailable()
+    if (bytes.length !== before.size || before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs || before.size !== after.size || !isX64Pe(bytes)) throw unavailable()
+    const clientSha256 = deps.digest(bytes)
+    const compatibility = await deps.resolveCompatibility?.(clientSha256, 'identity')
+    checkCurrent()
+    if (deps.resolveCompatibility ? !compatibility : clientSha256 !== CLIENT_HASH) throw unavailable()
     const workerInfo = await deps.lstat(worker)
     checkCurrent()
     if (workerInfo.size < 256 || workerInfo.size > 2 * 1024 * 1024) throw unavailable()
@@ -187,12 +194,12 @@ export async function readScreenshotActiveUser(steamPath: string, workerPath: st
     checkCurrent()
     if (workerBytes.length !== workerInfo.size || workerInfo.dev !== currentWorker.dev || workerInfo.ino !== currentWorker.ino || workerInfo.mtimeMs !== currentWorker.mtimeMs || workerInfo.size !== currentWorker.size || !isX64Pe(workerBytes)) throw unavailable()
     checkCurrent()
-    const steamId = await readIdentity(worker, context, dll, deps)
+    const steamId = await readIdentity(worker, context, dll, deps, clientSha256, compatibility)
     checkCurrent()
     const current = checkedProcess(await deps.inspect(), root, deps.ownerPid)
     checkCurrent()
     if (generation !== revision || current.steamPid !== context.steamPid || current.steamStartTicks !== context.steamStartTicks || !samePath(current.steamExe, steamExe) || current.ownerStartTicks !== context.ownerStartTicks) throw unavailable()
-    return { steamPath: root, steamExe, steamPid: context.steamPid, steamStartTicks: context.steamStartTicks, steamId, clientSha256: CLIENT_HASH }
+    return { steamPath: root, steamExe, steamPid: context.steamPid, steamStartTicks: context.steamStartTicks, steamId, clientSha256 }
   } catch { throw unavailable() }
   finally { reading = false }
 }

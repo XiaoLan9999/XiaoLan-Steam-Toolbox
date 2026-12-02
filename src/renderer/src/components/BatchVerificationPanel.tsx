@@ -1,6 +1,7 @@
 import type { BatchSummary } from '../../../shared/types'
 import { localizeMessage } from '../../../shared/localization'
 import { useI18n, type Translate } from '../i18n'
+import { formatBatchDateTime } from '../batch-date-format'
 import { retryCountdown } from './BatchRecoveryPanel'
 import { useVisibleTick } from '../use-visible-tick'
 import './batch-verification.css'
@@ -65,8 +66,8 @@ export function BatchVerificationPanel({ batch, compact = false, disabled = fals
       : state === 'confirmed' ? t('主页已确认留言送达', 'Delivery confirmed on the profile')
         : state === 'unresolved' ? t('本条暂未证实，保留待核对', 'Not proven; kept for review')
           : t('待核对留言可以自动核实', 'Uncertain comments can be verified automatically')
-  const checkedAt = verification?.checkedAt && Number.isFinite(Date.parse(verification.checkedAt))
-    ? verification.checkedAt : null
+  const checkedAt = verification?.checkedAt
+  const checkedTime = formatBatchDateTime(checkedAt, language)
   const attempt = verification && Number.isSafeInteger(verification.attempt) ? Math.max(0, verification.attempt) : 0
   const maxAttempts = verification && Number.isSafeInteger(verification.maxAttempts) ? Math.max(0, verification.maxAttempts) : 0
   return <section className={`batch-verification${compact ? ' compact' : ''} state-${state ?? 'idle'}`}
@@ -85,9 +86,7 @@ export function BatchVerificationPanel({ batch, compact = false, disabled = fals
       {waiting ? <>{t('下次只读核对', 'Next read-only check')}: <strong aria-live="off">{retryCountdown(deadline!, Date.now())}</strong></>
         : t('正在准备下一次核对；这不是发送倒计时', 'Preparing the next check; this is not a send countdown')}
     </p>}
-    {checkedAt && <p className="batch-verification-time">{t('最近核对', 'Last checked')}: <time dateTime={checkedAt}>{new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-    }).format(new Date(checkedAt))}</time></p>}
+    {checkedTime !== null && <p className="batch-verification-time">{t('最近核对', 'Last checked')}: <time dateTime={checkedAt ?? undefined}>{checkedTime}</time></p>}
     <p className="batch-verification-safety">{batch.status === 'cancelled'
       ? t('此任务已取消，不会自动核对、继续或重发；待核对记录继续保留',
         'This task was cancelled. No automatic checks, continuation, or resending will occur; uncertain records are retained')

@@ -115,6 +115,12 @@ export function useFriendSelection(
     active.clientY = clientY
     if (!active.started) {
       if (!exceedsDragThreshold(active.startX, active.startY, clientX, clientY)) return
+      const container = containerRef.current
+      if (!container) { stopDrag(); return }
+      // Measure once when dragging actually starts, not for ordinary row clicks.
+      const offset = container.scrollTop - container.getBoundingClientRect().top
+      active.bottoms = Array.from(container.querySelectorAll<HTMLTableRowElement>('tr[data-friend-id]'),
+        item => item.getBoundingClientRect().bottom + offset)
       active.started = true
       anchorId.current = active.ids[active.anchor]!
       setDragging(true)
@@ -140,10 +146,6 @@ export function useFriendSelection(
     const previousAnchor = anchorId.current ? current.ids.indexOf(anchorId.current) : -1
     const anchor = event.shiftKey && previousAnchor >= 0 ? previousAnchor : origin
     const mode = selectionMode(event.ctrlKey || event.metaKey, event.shiftKey, current.selected.has(current.ids[origin]!))
-    const rect = container.getBoundingClientRect()
-    // Cache geometry once; pointer movement only publishes when the range changes.
-    const bottoms = Array.from(container.querySelectorAll<HTMLTableRowElement>('tr[data-friend-id]'))
-      .map((item) => item.getBoundingClientRect().bottom - rect.top + container.scrollTop)
     const state: DragSelection = {
       pointerId: event.pointerId,
       accountId: current.accountId,
@@ -158,7 +160,7 @@ export function useFriendSelection(
       startX: event.clientX,
       startY: event.clientY,
       clientY: event.clientY,
-      bottoms
+      bottoms: []
     }
     drag.current = state
     container.setPointerCapture(event.pointerId)

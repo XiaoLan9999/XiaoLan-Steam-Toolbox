@@ -59,12 +59,14 @@ function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 export async function createArtworkCropPngs(
   asset: Pick<LocalArtwork, 'image' | 'width' | 'height' | 'fileName'>,
   crop: ArtworkCropInput,
-  createCanvas: () => HTMLCanvasElement = () => document.createElement('canvas')
+  createCanvas: () => HTMLCanvasElement = () => document.createElement('canvas'),
+  isCurrent: () => boolean = () => true
 ): Promise<ArtworkCropDraft[]> {
   const rectangles = artworkCropRects(asset.width, asset.height, crop)
   const baseName = asset.fileName.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 96) || 'steam-background'
   const outputs: ArtworkCropDraft[] = []
   for (const rectangle of rectangles) {
+    if (!isCurrent()) return []
     const canvas = createCanvas()
     try {
       canvas.width = rectangle.width
@@ -73,6 +75,7 @@ export async function createArtworkCropPngs(
       if (!context) throw new ArtworkError('invalidImage')
       context.drawImage(asset.image, rectangle.x, rectangle.y, rectangle.width, rectangle.height, 0, 0, rectangle.width, rectangle.height)
       const blob = await canvasBlob(canvas)
+      if (!isCurrent()) return []
       if (blob.size > MAX_ARTWORK_FILE_BYTES) throw new ArtworkError('fileTooLarge')
       outputs.push({ blob, fileName: `${baseName}-${rectangle.name}.png`, name: rectangle.name, width: rectangle.width, height: rectangle.height })
     } finally {
@@ -81,6 +84,28 @@ export async function createArtworkCropPngs(
     }
   }
   return outputs
+}
+
+export function createArtworkCropQueue() {
+  let running: Promise<void> | undefined
+  let latest: (() => Promise<void>) | undefined
+  return {
+    submit(task: () => Promise<void>): Promise<void> {
+      latest = task
+      // Keep just the newest queued draft while the current canvas encode finishes.
+      running ??= Promise.resolve().then(async () => {
+        try {
+          while (latest) {
+            const next = latest
+            latest = undefined
+            await next()
+          }
+        } finally { running = undefined }
+      })
+      return running
+    },
+    clearPending(): void { latest = undefined }
+  }
 }
 
 export async function artworkBlobBase64(blob: Blob): Promise<string> {
@@ -278,6 +303,7 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
   const [exporting, setExporting] = useState(false)
   const [generatingCrops, setGeneratingCrops] = useState(false)
   const [generatedCrops, setGeneratedCrops] = useState<{ asset: LocalArtwork; crop: ArtworkCropInput; drafts: ArtworkCropDraft[] } | null>(null)
+  const [cropQueue] = useState(createArtworkCropQueue)
   const [backgroundCatalog, setBackgroundCatalog] = useState<ProfileBackgroundCatalog | null>(null)
   const [backgroundsLoading, setBackgroundsLoading] = useState(false)
   const [selectedBackgroundId, setSelectedBackgroundId] = useState<string | null>(null)
@@ -329,17 +355,22 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
     setGeneratedCrops(null)
     if (!asset || cropResult.error) { setGeneratingCrops(false); return }
     setGeneratingCrops(true)
+    const isCurrent = (): boolean => cropGeneration.current === serial && imageRevision.current.asset === asset && imageRevision.current.crop === crop
     const timer = window.setTimeout(() => {
-      void createArtworkCropPngs(asset, crop).then(outputs => {
-        if (cropGeneration.current === serial) setGeneratedCrops({ asset, crop, drafts: outputs })
-      }).catch(error => {
-        if (cropGeneration.current === serial) setNotice({ kind: 'error', message: error instanceof ArtworkError ? errorMessage(error.code, t) : t('裁剪生成失败，请重新选择图片或调整范围', 'Crop generation failed. Select the image again or adjust the crop') })
-      }).finally(() => {
-        if (cropGeneration.current === serial) setGeneratingCrops(false)
+      void cropQueue.submit(async () => {
+        if (!isCurrent()) return
+        try {
+          const outputs = await createArtworkCropPngs(asset, crop, undefined, isCurrent)
+          if (isCurrent()) setGeneratedCrops({ asset, crop, drafts: outputs })
+        } catch (error) {
+          if (isCurrent()) setNotice({ kind: 'error', message: error instanceof ArtworkError ? errorMessage(error.code, t) : t('裁剪生成失败，请重新选择图片或调整范围', 'Crop generation failed. Select the image again or adjust the crop') })
+        } finally {
+          if (isCurrent()) setGeneratingCrops(false)
+        }
       })
     }, 150)
-    return () => { window.clearTimeout(timer); cropGeneration.current += 1 }
-  }, [asset, crop, cropResult.error, t])
+    return () => { window.clearTimeout(timer); cropGeneration.current += 1; cropQueue.clearPending() }
+  }, [asset, crop, cropQueue, cropResult.error, t])
 
   useEffect(() => {
     let active = true

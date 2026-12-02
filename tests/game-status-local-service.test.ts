@@ -160,6 +160,60 @@ describe('local Steam connection never creates a personal CM login', () => {
 })
 
 describe('native cache provenance and template boundaries', () => {
+  it('retains the recognized game and a fresh empty snapshot when the bound user has no public presence fields', async () => {
+    const f = fixture()
+    f.local.onRead = async () => ({ users: { [ACCOUNT.steamId]: { richPresence: {}, localizedString: 'Synthetic local game', displayTokenReadable: false } } })
+    const state = await f.service.observeLive(f.action())
+    expect(state).toMatchObject({ connected: true, status: 'logged_on', blocked: true, blockingAppId: APP, failure: null, error: null })
+    expect(state.live).toMatchObject({ appId: APP, fields: {}, editableKeys: [], readOnlyKeys: [], patchActive: false, localizedString: null, verificationSource: 'local-cache', displayTokenReadable: false,
+      game: { appId: APP, name: 'Synthetic local game', iconUrl: expect.stringContaining('a'.repeat(40)) } })
+    expect(state.live?.snapshotId).toEqual(expect.any(String))
+    expect(state.presenceRead).toMatchObject({ selfPresent: true, presenceKind: 'object', valueCount: 0, nonStringValues: 0 })
+    expect(state.lastOperation).toMatchObject({ kind: 'observe', outcome: 'observed' })
+    expect(f.writer.calls).toEqual([]); assertNoCM(f)
+  })
+
+  it('does not use an empty public baseline to invent editable fields, group counts or display tokens', async () => {
+    const f = fixture()
+    f.local.onRead = async () => ({ users: { [ACCOUNT.steamId]: { richPresence: {}, localizedString: null, displayTokenReadable: false } } })
+    const live = await observe(f)
+    const rejectedFields: Array<Record<string, string>> = [{ desc: EDITED }, { steam_player_group_size: '3' }]
+    for (const changes of rejectedFields) {
+      await expect(f.service.patchLive({ ...f.action(), snapshotId: live.snapshotId, changes })).rejects.toThrow('只能修改已观察到的公开字段')
+    }
+    await expect(f.service.setLiveDisplay({ ...f.action(), snapshotId: live.snapshotId, lock: false, presence: { displayToken: '#Status_Game', values: { desc: EDITED } } })).rejects.toMatchObject({ code: 'GAME_STATUS_LOCAL_TEMPLATE_UNAVAILABLE' })
+    expect(f.writer.calls).toEqual([]); assertNoCM(f)
+  })
+
+  it('keeps an empty decoded result as a protocol failure when the wire reports unrecognized self key/value pairs', async () => {
+    const f = fixture()
+    const header = Buffer.alloc(8), identity = Buffer.alloc(8)
+    header.writeUInt32LE(0x80000000 + 7503, 0)
+    identity.writeBigUInt64LE(BigInt(ACCOUNT.steamId))
+    const row = Buffer.concat([Buffer.from([9]), identity, Buffer.from([26, 0])])
+    const packet = Buffer.concat([header, Buffer.from([10, row.length]), row])
+    f.local.onRead = async () => {
+      f.local.emit('debug-traffic-incoming', packet, 7503)
+      return { users: { [ACCOUNT.steamId]: { richPresence: {}, localizedString: null, displayTokenReadable: false } } }
+    }
+    await expect(f.service.observeLive(f.action())).rejects.toMatchObject({ code: 'GAME_STATUS_RP_PROTOCOL_MISMATCH' })
+    expect(f.service.state()).toMatchObject({ connected: true, live: null, failure: { code: 'GAME_STATUS_RP_PROTOCOL_MISMATCH' } })
+    expect(f.writer.calls).toEqual([]); assertNoCM(f)
+  })
+
+  it('does not call an empty post-write readback successful or discard its native recovery record', async () => {
+    const f = fixture()
+    const live = await observe(f)
+    f.local.onRead = async () => f.writer.calls.length
+      ? { users: { [ACCOUNT.steamId]: { richPresence: {}, localizedString: null, displayTokenReadable: false } } }
+      : f.local.response()
+    const state = await f.service.patchLive({ ...f.action(), snapshotId: live.snapshotId, changes: { desc: EDITED } })
+    expect(f.writer.calls).toHaveLength(1)
+    expect(state.lastOperation).toMatchObject({ kind: 'patch', outcome: 'unverified' })
+    expect(state.live).toMatchObject({ fields: {}, patchActive: true, localizedString: null })
+    expect(state.liveLock).toBeNull(); assertNoCM(f)
+  })
+
   it('exposes editable desc without any published template and excludes private fields', async () => {
     const f = fixture(); const live = await observe(f)
     expect(live.fields).toMatchObject({ desc: TEMPLE, steam_display: TEMPLE })

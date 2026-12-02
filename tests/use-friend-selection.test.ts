@@ -44,16 +44,17 @@ function mount(ids = ['a', 'b', 'c', 'd', 'e'], initial = new Set<string>()) {
   }
   // Render real React hooks without a DOM; only their browser effects are deferred.
   renderToStaticMarkup(createElement(Harness))
+  const readRowBottom = vi.fn((index: number) => ({ bottom: (index + 1) * 40 }))
   const rows = ids.map((id, index) => ({
     dataset: { friendId: id },
-    getBoundingClientRect: () => ({ bottom: (index + 1) * 40 })
+    getBoundingClientRect: () => readRowBottom(index)
   }))
   let capture: number | null = null
   const container = {
     scrollTop: 0,
     contains: (row: unknown) => rows.includes(row as typeof rows[number]),
     getBoundingClientRect: () => ({ top: 0, bottom: 220 }),
-    querySelectorAll: () => rows,
+    querySelectorAll: vi.fn(() => rows),
     setPointerCapture: (pointerId: number) => { capture = pointerId },
     hasPointerCapture: (pointerId: number) => capture === pointerId,
     releasePointerCapture: () => { capture = null }
@@ -82,7 +83,7 @@ function mount(ids = ['a', 'b', 'c', 'd', 'e'], initial = new Set<string>()) {
     controls.beginDrag(pointer(index, overrides))
     controls.finishDrag(pointer(index, overrides))
   }
-  return { controls, onChange, pointer, click, container, selected: () => selected, capture: () => capture }
+  return { controls, onChange, pointer, click, container, readRowBottom, selected: () => selected, capture: () => capture }
 }
 
 describe('friend selection pointer gestures', () => {
@@ -108,13 +109,18 @@ describe('friend selection pointer gestures', () => {
     expect(test.selected().has('1')).toBe(false)
     expect(test.selected().has('1000')).toBe(true)
     expect(test.selected().has('999')).toBe(true)
+    expect(test.container.querySelectorAll).not.toHaveBeenCalled()
+    expect(test.readRowBottom).not.toHaveBeenCalled()
   })
 
   it('treats a fast down/up displacement as a drag, not a toggle', () => {
     const test = mount(undefined, new Set(['hidden', 'e']))
     test.controls.beginDrag(test.pointer(0))
+    expect(test.container.querySelectorAll).not.toHaveBeenCalled()
     test.controls.finishDrag(test.pointer(2))
     expect([...test.selected()]).toEqual(['hidden', 'e', 'a', 'b', 'c'])
+    expect(test.container.querySelectorAll).toHaveBeenCalledTimes(1)
+    expect(test.readRowBottom).toHaveBeenCalledTimes(5)
     expect(test.onChange).toHaveBeenCalledTimes(1)
     expect(frames.size).toBe(0)
     expect(test.capture()).toBeNull()
@@ -125,11 +131,14 @@ describe('friend selection pointer gestures', () => {
     test.controls.beginDrag(test.pointer(1))
     test.controls.moveDrag(test.pointer(1, { clientX: 105 }))
     expect(test.onChange).not.toHaveBeenCalled()
+    expect(test.container.querySelectorAll).not.toHaveBeenCalled()
     test.controls.moveDrag(test.pointer(1, { clientX: 106 }))
     expect([...test.selected()]).toEqual(['hidden', 'a', 'b'])
     expect(frames.size).toBe(1)
     test.controls.finishDrag(test.pointer(1, { clientX: 106 }))
     expect([...test.selected()]).toEqual(['hidden', 'a', 'b'])
+    expect(test.container.querySelectorAll).toHaveBeenCalledTimes(1)
+    expect(test.readRowBottom).toHaveBeenCalledTimes(5)
   })
 
   it.each([false, true])('keeps earlier single selections and hidden friends when ordinary dragging starts on a selected=%s row', (originSelected) => {

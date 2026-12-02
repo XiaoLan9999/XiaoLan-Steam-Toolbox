@@ -14,6 +14,7 @@ import type { WindowUiApi } from './window-ui'
 import type { SteamAuthenticatorConfirmationsApi } from './steam-authenticator-confirmations'
 import type { SteamAuthenticatorEnrollmentApi } from './steam-authenticator-enrollment'
 import type { BatchFailurePolicy } from './batch-failure-policy'
+import type { SteamCompatibilityState } from './steam-compatibility'
 
 export type SessionState = 'offline' | 'restoring' | 'authenticated' | 'expired' | 'error'
 
@@ -303,6 +304,7 @@ export interface AppSnapshot {
   windowCloseMode?: WindowCloseMode
   energySavingActive?: boolean
   updater: UpdateState
+  steamCompatibility?: SteamCompatibilityState
   updatePreferences: UpdatePreferences
   security: {
     secretStorageAvailable: boolean
@@ -352,6 +354,7 @@ export type AppEvent =
   | { type: 'screenshotImportProgress'; phase: ScreenshotImportPhase }
   | { type: 'artworkChanged'; state: ArtworkBrowserState }
   | { type: 'updateChanged'; state: UpdateState }
+  | { type: 'steamCompatibilityChanged'; state: SteamCompatibilityState }
   | { type: 'snapshotChanged' }
   | { type: 'energySavingChanged'; enabled: boolean; active: boolean }
   | { type: 'friendPolicyChanged'; policy: FriendPolicy }
@@ -373,6 +376,10 @@ export type StatusCopyIpcApi = {
 }
 
 export interface SteamFriendCommenterApi {
+  steamCompatibility?: {
+    state(): Promise<IpcResult<SteamCompatibilityState>>
+    check(): Promise<IpcResult<SteamCompatibilityState>>
+  }
   windowUi?: { [K in Exclude<keyof WindowUiApi, 'onState'>]: (...args: Parameters<WindowUiApi[K]>) => Promise<IpcResult<Awaited<ReturnType<WindowUiApi[K]>>>> } & Pick<WindowUiApi, 'onState'>
   cachedAccounts?: { [K in keyof SteamCachedAccountsApi]: (...args: Parameters<NonNullable<SteamCachedAccountsApi[K]>>) => Promise<IpcResult<Awaited<ReturnType<NonNullable<SteamCachedAccountsApi[K]>>>>> }
   authenticator?: { [K in keyof SteamAuthenticatorApi]: (...args: Parameters<SteamAuthenticatorApi[K]>) => Promise<IpcResult<Awaited<ReturnType<SteamAuthenticatorApi[K]>>>> }

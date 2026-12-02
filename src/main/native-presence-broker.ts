@@ -9,6 +9,8 @@ import { GROUP_SIZE_KEY, readGroupSize } from '../shared/game-status-group'
 import { richPresenceContract as contract, isRichPresenceParameter, isWellFormedPresenceText, richPresenceDisplayToken } from '../shared/rich-presence-contract'
 import { findDefaultSteamPaths } from './steam-screenshots'
 import { parseScreenshotVdf, vdfChild } from './steam-screenshot-vdf'
+import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
+import type { SteamCompatibilityLaunchProfile } from '../shared/steam-compatibility'
 
 export interface NativePresenceContext {
   appId: number
@@ -22,6 +24,7 @@ export interface NativePresenceContext {
   gameExe?: string
 }
 export interface NativePresenceBinding {
+  compatibility?: SteamCompatibilityLaunchProfile
   identitySource?: 'native-user'
   gamePid: number
   gameStartTicks: string
@@ -82,6 +85,8 @@ export interface NativePresenceDiagnostics {
   history: NativePresenceLifecycleEvent[]
 }
 export interface NativePresenceDiscoveryOptions {
+  resolveCompatibility?: SteamCompatibilityResolver
+  isCompatibilityRevoked?(sha256: string): boolean
   platform?: NodeJS.Platform
   parentPid?: number
   steamRoots?: () => Promise<string[]>
@@ -360,8 +365,10 @@ export async function discoverNativePresenceBinding(context: NativePresenceConte
         if (!contained(activeSteamRoot, clientDllPath)) throw new NativePresenceError('NATIVE_DLL_INVALID')
         const clientContent = await boundedFile(clientDllPath, 64 * 1024 * 1024)
         const clientDllSha256 = createHash('sha256').update(clientContent).digest('hex')
-        if (nativePresencePeArchitecture(clientContent) !== 'x64' || !PUBLIC_CLIENT_SHA256S.has(clientDllSha256)) throw new NativePresenceError('NATIVE_DLL_INVALID')
-        candidates.push({ ...identity, transport: 'public-client', gamePid: item.pid, gameStartTicks: item.startTicks, gameExe: image, clientDllPath, clientDllSha256, arch: 'x64', parentPid, parentStartTicks: processes.parentStartTicks, steamPid: steam.pid, steamStartTicks: steam.startTicks })
+        if (nativePresencePeArchitecture(clientContent) !== 'x64') throw new NativePresenceError('NATIVE_DLL_INVALID')
+        const compatibility = await options.resolveCompatibility?.(clientDllSha256, 'presence')
+        if (options.resolveCompatibility ? !compatibility : !PUBLIC_CLIENT_SHA256S.has(clientDllSha256)) throw new NativePresenceError('NATIVE_DLL_INVALID')
+        candidates.push({ ...identity, ...(compatibility ? { compatibility } : {}), transport: 'public-client', gamePid: item.pid, gameStartTicks: item.startTicks, gameExe: image, clientDllPath, clientDllSha256, arch: 'x64', parentPid, parentStartTicks: processes.parentStartTicks, steamPid: steam.pid, steamStartTicks: steam.startTicks })
         continue
       }
       const internalApis = new Map<string, string>()
@@ -486,6 +493,10 @@ export class NativePresenceBroker {
 
   private error(code: string, submitted = false, acceptedKeys: string[] = []): NativePresenceError { return new NativePresenceError(code, submitted, [...acceptedKeys]) }
   private guard(generation: number, canSubmit: () => boolean | void, submitted: boolean, accepted: string[]): void {
+    const session = this.session
+    if (session && this.options.isCompatibilityRevoked?.(session.binding.clientDllSha256)) {
+      const error = this.error('NATIVE_DLL_INVALID', submitted, accepted); this.close(session, error); throw error
+    }
     let allowed = false
     try { allowed = this.generation === generation && canSubmit() !== false } catch { /* The caller owns account and game epoch validation. */ }
     if (!allowed) throw this.error('NATIVE_CANCELLED', submitted, accepted)
@@ -620,7 +631,7 @@ export class NativePresenceBroker {
     this.guard(generation, canSubmit, false, [])
     const publicClient = binding?.transport === 'public-client'
     const apiValid = publicClient
-      ? binding.arch === 'x64' && binding.dllPath === undefined && binding.dllSha256 === undefined && PUBLIC_CLIENT_SHA256S.has(binding.clientDllSha256)
+      ? binding.arch === 'x64' && binding.dllPath === undefined && binding.dllSha256 === undefined && (binding.compatibility !== undefined || PUBLIC_CLIENT_SHA256S.has(binding.clientDllSha256))
       : (binding?.transport === undefined || binding.transport === 'loaded-api') && typeof binding.dllPath === 'string' && isAbsolute(binding.dllPath) && typeof binding.dllSha256 === 'string' && /^[a-f0-9]{64}$/.test(binding.dllSha256)
     if (!binding || !apiValid || !pid(binding.gamePid) || !pid(binding.parentPid) || !pid(binding.steamPid) || binding.parentPid !== (this.options.parentPid ?? process.pid) || binding.gamePid === binding.parentPid || binding.steamPid === binding.gamePid || binding.steamPid === binding.parentPid || !ticks(binding.gameStartTicks) || !ticks(binding.parentStartTicks) || !ticks(binding.steamStartTicks) || typeof binding.clientDllPath !== 'string' || !isAbsolute(binding.clientDllPath) || typeof binding.gameExe !== 'string' || !isAbsolute(binding.gameExe) || !/^[a-f0-9]{64}$/.test(binding.clientDllSha256) || !['x86', 'x64'].includes(binding.arch)) throw this.error('NATIVE_DISCOVERY_FAILED')
     if (binding.identitySource !== undefined && binding.identitySource !== 'native-user') throw this.error('NATIVE_DISCOVERY_FAILED')
@@ -644,6 +655,7 @@ export class NativePresenceBroker {
       ? ['--public-client', binding.clientDllPath, binding.clientDllSha256, String(context.appId), context.steamId, String(binding.gamePid), binding.gameStartTicks, binding.gameExe, String(binding.parentPid), binding.parentStartTicks, String(binding.steamPid), binding.steamStartTicks]
       : [binding.dllPath!, binding.dllSha256!, binding.clientDllPath, binding.clientDllSha256, String(context.appId), context.steamId, String(binding.gamePid), binding.gameStartTicks, String(binding.parentPid), binding.parentStartTicks, String(binding.steamPid), binding.steamStartTicks]
     if (context.identitySource === 'native-user') args.push('--native-user')
+    if (publicClient) args.push(...steamCompatibilityArguments(binding.compatibility))
     let child: ChildProcessWithoutNullStreams
     try { child = (this.options.spawn ?? ((file, values) => spawnProcess(file, values, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SteamAppId: String(context.appId), SteamGameId: String(context.appId) } })))(worker, args) } catch { throw this.error('NATIVE_LOAD_FAILED') }
     const session: Session = { context: { ...context }, binding: { ...binding }, child, generation, ready: Promise.resolve({}), pending: new Map(), buffer: Buffer.alloc(0), noiseBytes: 0, closing: false, closed: false, readyConfirmed: false, contextLostNotified: false, startedAt: Date.now(), completedRequests: 0,

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { UpdateState } from '../shared/update-types'
+import type { SteamCompatibilityState } from '../shared/steam-compatibility'
 import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotPrepareInput, ScreenshotPrepareResult } from '../shared/steam-screenshots'
 import type { ArtworkBrowserState } from '../shared/artwork-browser'
 import type { GameStatusAppInfo, GameStatusDraft, GameStatusSnapshot } from '../shared/game-status'
@@ -32,6 +33,10 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> =
   ipcRenderer.invoke(channel, ...args) as Promise<IpcResult<T>>
 
 const api: SteamFriendCommenterApi = {
+  steamCompatibility: {
+    state: () => invoke<SteamCompatibilityState>('steamCompatibility:state'),
+    check: () => invoke<SteamCompatibilityState>('steamCompatibility:check')
+  },
   windowUi: {
     state: () => invoke<WindowUiState>('windowUi:state'),
     minimize: () => invoke<void>('windowUi:minimize'),

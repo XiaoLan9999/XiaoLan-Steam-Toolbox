@@ -44,6 +44,17 @@ function discoveryFixture() {
 }
 
 describe('screenshot API context discovery without stale ActiveProcess identity', () => {
+  it('accepts a new exact DLL only after the compatibility manager supplies a screenshots receipt', async () => {
+    const f = discoveryFixture(), sha256 = 'a'.repeat(64)
+    const receipt = { profilePath: 'D:/synthetic/approved-profile.json', profileSha256: 'b'.repeat(64) }
+    vi.mocked(f.deps.digest).mockReturnValue(sha256)
+    f.deps.resolveCompatibility = vi.fn(async () => receipt)
+    expect(await f.discover()).toMatchObject({ clientSha256: sha256, compatibility: receipt })
+    expect(f.deps.resolveCompatibility).toHaveBeenCalledExactlyOnceWith(sha256, 'screenshots')
+    f.deps.resolveCompatibility = async () => null
+    await expect(f.discover()).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
+  })
+
   it('uses the unique actual client process and derives expected account from the selected userdata', async () => {
     const f = discoveryFixture()
     expect(await f.discover()).toEqual(CONTEXT)
@@ -133,7 +144,7 @@ class Child extends EventEmitter {
   kill() { this.killed++; return true }
 }
 
-async function fixture() {
+async function fixture(isCompatibilityRevoked?: (sha256: string) => boolean) {
   const temporaryDirectory = await fs.realpath(tmpdir())
   const root = await fs.realpath(await fs.mkdtemp(join(temporaryDirectory, 'screenshot-api-host-')))
   directories.push(root)
@@ -144,12 +155,19 @@ async function fixture() {
   const spawn = vi.fn((_worker: string, _args: string[]) => {
     const child = new Child(); children.push(child); queueMicrotask(() => child.ready()); return child as unknown as ChildProcessWithoutNullStreams
   })
-  const host = new ScreenshotApiHost({ workerPath: () => worker, spawn, readyTimeoutMs: 100, addTimeoutMs: 100, stopTimeoutMs: 20, retireTimeoutMs: 40 })
+  const host = new ScreenshotApiHost({ workerPath: () => worker, spawn, readyTimeoutMs: 100, addTimeoutMs: 100, stopTimeoutMs: 20, retireTimeoutMs: 40, isCompatibilityRevoked })
   cleanups.push(async () => { for (const child of children) { child.autoClose = true; child.emit('close', 0) }; await host.shutdown() })
   return { root, stage, worker, path, children, spawn, host, image: { path, width: 640, height: 480, sha256: 'a'.repeat(64) } }
 }
 
 describe('persistent screenshot API worker broker', () => {
+  it('does not submit another screenshot after a running session profile is revoked', async () => {
+    let revoked = false
+    const f = await fixture(() => revoked)
+    await f.host.start(CONTEXT, f.stage); revoked = true
+    await expect(f.host.add(f.image)).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
+    expect(f.children[0]!.commands.some(command => command.op === 'add')).toBe(false)
+  })
   it('passes only the nine pinned context arguments and imports multiple images through one worker', async () => {
     const f = await fixture(); expect(f.host.hasClientWork()).toBe(false)
     const starting = f.host.start(CONTEXT, f.stage)

@@ -125,6 +125,17 @@ describe('scoped native game discovery', () => {
     await expect(discoverNativePresenceBinding(context, { platform: 'win32', steamRoots: async () => [f.steam], queryProcesses: async () => ordinary })).rejects.toMatchObject({ nativeCode: 'NATIVE_GAME_NOT_FOUND' })
   })
 
+  it('uses only an authenticated exact-hash profile for public-client fallback on a new Steam image', async () => {
+    const f = await fixture('x64')
+    const restricted = { ...f.processes, processes: [{ ...f.processes.processes[0]!, modules: [], modulesUnavailable: true }] }
+    const receipt = { profilePath: join(f.root, 'approved-profile.json'), profileSha256: 'b'.repeat(64) }
+    const resolveCompatibility = vi.fn(async () => receipt)
+    const found = await discoverNativePresenceBinding(context, { platform: 'win32', steamRoots: async () => [f.steam], queryProcesses: async () => restricted, resolveCompatibility })
+    expect(found).toMatchObject({ transport: 'public-client', compatibility: receipt })
+    expect(resolveCompatibility).toHaveBeenCalledExactlyOnceWith(found.clientDllSha256, 'presence')
+    await expect(discoverNativePresenceBinding(context, { platform: 'win32', steamRoots: async () => [f.steam], queryProcesses: async () => restricted, resolveCompatibility: async () => null })).rejects.toMatchObject({ nativeCode: 'NATIVE_DLL_INVALID' })
+  })
+
   it('reads only the selected AppID manifest, including an explicitly configured library', async () => {
     const f = await fixture()
     const launcher = join(f.root, 'Launcher')
@@ -309,15 +320,24 @@ describe('scoped native game discovery', () => {
 })
 
 describe('owned native worker lifecycle and local acceptance protocol', () => {
-  async function setup(workerOptions: { startup?: Record<string, unknown> | null; noise?: string; requestTimeoutMs?: number; stopTimeoutMs?: number; arch?: 'x86' | 'x64'; onContextLost?: () => void; onLifecycle?: (event: NativePresenceLifecycleEvent) => void } = {}) {
+  async function setup(workerOptions: { startup?: Record<string, unknown> | null; noise?: string; requestTimeoutMs?: number; stopTimeoutMs?: number; arch?: 'x86' | 'x64'; onContextLost?: () => void; onLifecycle?: (event: NativePresenceLifecycleEvent) => void; isCompatibilityRevoked?: (sha256: string) => boolean } = {}) {
     const f = await fixture(workerOptions.arch)
     const children: FakeWorker[] = []
     const spawn = vi.fn((_worker: string, _args: string[]) => { const child = new FakeWorker(workerOptions.startup, workerOptions.noise); children.push(child); return child.child() })
     const discover = vi.fn(async () => f.binding)
-    const broker = new NativePresenceBroker({ workerDirectory: f.workerDirectory, discover, spawn, platform: 'win32', requestTimeoutMs: workerOptions.requestTimeoutMs ?? 1000, stopTimeoutMs: workerOptions.stopTimeoutMs ?? 5, onContextLost: workerOptions.onContextLost, onLifecycle: workerOptions.onLifecycle })
+    const broker = new NativePresenceBroker({ workerDirectory: f.workerDirectory, discover, spawn, platform: 'win32', requestTimeoutMs: workerOptions.requestTimeoutMs ?? 1000, stopTimeoutMs: workerOptions.stopTimeoutMs ?? 5, onContextLost: workerOptions.onContextLost, onLifecycle: workerOptions.onLifecycle, isCompatibilityRevoked: workerOptions.isCompatibilityRevoked })
     brokers.push(broker)
     return { ...f, children, spawn, discover, broker }
   }
+
+  it('does not dispatch another write through an already running helper after signed revocation', async () => {
+    let revoked = false
+    const f = await setup({ isCompatibilityRevoked: () => revoked })
+    await f.broker.read(context, () => true)
+    revoked = true
+    await expect(f.broker.apply(context, { desc: 'Never written' }, () => true)).rejects.toMatchObject({ nativeCode: 'NATIVE_DLL_INVALID', mayHaveWritten: false })
+    expect(f.children[0]!.requests.filter(request => request.op === 'apply')).toHaveLength(0)
+  })
 
   it('passes only fixed binding arguments and sends one key at a time with display token last', async () => {
     const f = await setup()

@@ -681,15 +681,17 @@ export class GameStatusService {
       selfPresent: !!user, presenceKind: raw === undefined || raw === null ? 'missing' : Array.isArray(raw) ? 'array' : isObject ? 'object' : 'other',
       valueCount: values.length, nonStringValues: values.filter(value => typeof value !== 'string').length }
     const local = context.client.presenceSource === 'local-cache'
-    if (!raw || local && isObject && values.length === 0) {
-      const wire = this.value.presenceWire as GameStatusSnapshot['presenceWire']
+    const wire = this.value.presenceWire as GameStatusSnapshot['presenceWire']
+    // An empty object from the bound user is a valid no-public-fields observation.
+    // A missing user/payload or evidence of undecoded fields must remain a failure.
+    if (raw === undefined || raw === null || isObject && values.length === 0 && wire?.selfPresent && wire.newKvPairs > 0) {
       throw this.operationFailure(wire?.selfPresent && wire.newKvPairs > 0 ? 'GAME_STATUS_RP_PROTOCOL_MISMATCH' : 'GAME_STATUS_RP_EMPTY',
         submitted === 'yes' ? 'readback' : 'read_presence', context.appId, submitted)
     }
     if (!isObject || Buffer.byteLength(JSON.stringify(raw)) > richPresenceContract.presence.rawReadJsonBytes || values.some(value => typeof value !== 'string')) throw this.operationFailure('GAME_STATUS_RP_INVALID', submitted === 'yes' ? 'readback' : 'read_presence', context.appId, submitted)
     const localized = user?.localizedString
     const privateValues = Object.entries(raw).filter(([key, value]) => key !== 'steam_display' && !(key === GROUP_SIZE_KEY && readGroupSize(value) !== null) && !isGameStatusPresenceParameter(key) && value).map(([, value]) => value)
-    return { raw: { ...raw }, localizedString: typeof localized === 'string' && isWellFormedPresenceText(localized) && Buffer.byteLength(localized) <= richPresenceContract.render.templateUtf8Bytes && !privateValues.some(value => localized.includes(value)) ? localized : null,
+    return { raw: { ...raw }, localizedString: values.length > 0 && typeof localized === 'string' && isWellFormedPresenceText(localized) && Buffer.byteLength(localized) <= richPresenceContract.render.templateUtf8Bytes && !privateValues.some(value => localized.includes(value)) ? localized : null,
       verificationSource: local ? 'local-cache' : 'server', displayTokenReadable: local ? user?.displayTokenReadable === true : true }
   }
   private publicFields(raw: Record<string, string>, appId: number): Record<string, string> {

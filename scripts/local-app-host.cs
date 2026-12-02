@@ -850,6 +850,7 @@ internal static class LocalAppHost
         output = new Output(); IPresence api = null; int code = 74; bool serving = false;
         try
         {
+            try { args = SteamPublicProfile.ConfigureArguments(args, true); } catch { throw Error("PROFILE_UNSUPPORTED"); }
 #if LOCAL_APP_HOST_TEST
             if (args.Length == 2 && args[0] == "--test-group-cleanup")
             {

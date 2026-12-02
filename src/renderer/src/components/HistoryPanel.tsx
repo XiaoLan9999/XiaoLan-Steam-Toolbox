@@ -3,7 +3,8 @@ import type {
   AppSnapshot, BatchDeliveryPage, BatchStatus, BatchSummary, BatchTaskPage, DeliveryStatus
 } from '../../../shared/types'
 import { unwrap } from '../ui'
-import { useI18n, type Translate } from '../i18n'
+import { useI18n, type Language, type Translate } from '../i18n'
+import { formatBatchDateTime } from '../batch-date-format'
 import type { RunAction } from './types'
 import { BatchRecoveryPanel, batchStopLabel, useBatchCooldownActive } from './BatchRecoveryPanel'
 import { BatchActivityPanel } from './BatchActivityPanel'
@@ -382,11 +383,8 @@ function statusCount(batch: BatchSummary, status: DeliveryStatus): number {
   return counts[status]
 }
 
-function taskDate(value: string | null, language: string): string {
-  if (!value) return language === 'en' ? 'Not yet' : '尚未'
-  return new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-  }).format(new Date(value))
+function taskDate(value: string | null, language: Language): string {
+  return formatBatchDateTime(value, language) ?? (language === 'en' ? 'Not yet' : '尚未')
 }
 
 function batchStatusLabel(status: BatchStatus, t: Translate): string {

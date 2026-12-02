@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, readFile, lstat, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, lstat, realpath, rm, symlink } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -37,7 +37,34 @@ describe('bounded static Steam card assets and owner-selected shortcuts', () => 
   it('resolves only the selected SteamID32 userdata directory', async () => {
     const root = await fixture()
     expect(await steamUserdataDirectory(root, A)).toBe(join(root, 'userdata/39734273'))
-    await expect(steamUserdataDirectory(root, '../other')).rejects.toThrow()
+    const steamIdZero = BigInt(A) - 39734273n
+    for (const id of ['../other', steamIdZero.toString(), (steamIdZero + 0x100000000n).toString()]) {
+      await expect(steamUserdataDirectory(root, id)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+    }
+  })
+  it.each(['relative/steam', '//server/share', '\\\\server\\share', '\u0000bad'])('rejects invalid Steam roots: %j', async root => {
+    await expect(steamUserdataDirectory(root, A)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+  })
+  it('rejects missing userdata and files without exposing filesystem errors', async () => {
+    const root = await fixture(), missingAccount = '76561198000000002'
+    await expect(steamUserdataDirectory(root, missingAccount)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+    await writeFile(join(root, 'userdata', '39734274'), 'not a directory')
+    await expect(steamUserdataDirectory(root, missingAccount)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+  })
+  it('rejects redirects of the account folder, userdata ancestor and Steam root', async () => {
+    const root = await fixture(), linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    const userdata = join(root, 'userdata')
+    await symlink(join(userdata, '39734273'), join(userdata, '39734274'), linkType)
+    await expect(steamUserdataDirectory(root, '76561198000000002')).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+
+    const redirectedSteam = join(root, 'redirected-steam')
+    await mkdir(redirectedSteam)
+    await symlink(userdata, join(redirectedSteam, 'userdata'), linkType)
+    await expect(steamUserdataDirectory(redirectedSteam, A)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
+
+    const otherRoot = await fixture(), rootAlias = join(root, 'steam-alias')
+    await symlink(otherRoot, rootAlias, linkType)
+    await expect(steamUserdataDirectory(rootAlias, A)).rejects.toMatchObject({ code: 'STEAM_CACHE_ACTION_UNAVAILABLE' })
   })
   it('takes one validated account parameter without treating argv as a command', () => {
     expect(steamProfileShortcutTarget(['app.exe', `--steam-cache-profile=${A}`])).toBe(A)
