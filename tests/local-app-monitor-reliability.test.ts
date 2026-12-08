@@ -21,12 +21,12 @@ function fixture(observer?: (event: LocalAppDiagnosticEvent) => void, monitorOpt
     stop: vi.fn(), shutdown: vi.fn(async () => undefined), onExit: listener => { exit = listener; return () => undefined }
   }
   const detector = vi.fn(async () => structuredClone(context))
-  const service = new LocalAppSimulationService({ getActiveAccount: () => account,
+  const service = new LocalAppSimulationService({ readPlayingPresence: async () => ({ inGame: false }), getActiveAccount: () => account,
     getWorkerPath: () => 'D:/SyntheticSteam/local-app-host.exe', host, readContext: detector,
     pollIntervalMs: 3000, ...monitorOptions,
     onDiagnostic: event => { events.push(event); observer?.(event) } })
   cleanups.push(() => service.shutdown())
-  const action = () => ({ accountId: account.id, sessionId: service.state().sessionId })
+  const action = () => ({ accountId: account.id, sessionId: service.state().sessionId, externalPlayStopped: true })
   return { service, host, detector, events, action, exit: (code: string) => exit(new DomainError(code, 'synthetic-private-native-output')) }
 }
 

@@ -19,6 +19,7 @@ import { createLiveNativeContextDetector } from './native-context-strategy'
 import { createVerifiedNativeContextDetector } from './native-context-resolver'
 import { readLocalSimulationContext } from './simulation-local-context'
 import { LocalAppSimulationService } from './local-app-simulation'
+import { readLocalAppPlayingPresence } from './local-app-playing-presence'
 import { StatusCopyService } from './status-copy-service'
 import { ToolboxStatusCopyBackend } from './status-copy-toolbox'
 import { AsfStatusCopyBackend } from './status-copy-asf'
@@ -292,6 +293,8 @@ app.whenReady().then(async () => {
     draftPath: join(app.getPath('userData'), 'game-status-drafts.json')
   })
   localAppSimulation = new LocalAppSimulationService({
+    readPlayingPresence: readLocalAppPlayingPresence,
+    hasFollowSession: () => statusCopy?.hasSessionWork() === true,
     resolveCompatibility: resolveSteamCompatibility,
     isCompatibilityRevoked: isSteamCompatibilityRevoked,
     getWorkerPath: () => app.isPackaged
@@ -308,7 +311,6 @@ app.whenReady().then(async () => {
       if (state.live?.patchActive || state.liveLock && state.liveLock.status !== 'stopped') {
         throw new DomainError('LOCAL_APP_LIVE_RESTORE_REQUIRED', '请先解除真实游戏锁定并安全恢复，再启动本机模拟。')
       }
-      await statusCopy?.invalidate()
       await gameStatus.retireConnection()
     },
     onChange: state => emit({ type: 'localAppSimulationChanged', state }),

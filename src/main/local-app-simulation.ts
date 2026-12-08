@@ -12,11 +12,15 @@ import { validateExperimentalPresence } from '../shared/local-app-experimental'
 import { readGameStatusAppInfo } from './game-status-apps'
 import type { LocalAppSimulationAction, LocalAppSimulationErrorCode, LocalAppSimulationInspectInput, LocalAppSimulationSnapshot, LocalAppSimulationStartInput } from '../shared/local-app-simulation'
 import { readLocalAppMetadata } from './local-app-simulation-metadata'
+import type { LocalAppPlayingPresence } from './local-app-playing-presence'
 import { readLocalAppSimulationContext, readLocalAppSimulationMonitorContext, sameLocalAppSteam, validLocalAppContext, type LocalAppSimulationContext } from './local-app-simulation-context'
 import type { LocalAppDiagnosticEvent, LocalAppDiagnosticReason } from '../shared/local-app-diagnostics'
 import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
 
 const messages: Record<LocalAppSimulationErrorCode, string> = {
+  LOCAL_APP_PLAYING_ELSEWHERE: 'Steam 显示此账号正在游玩，但无法核对为本机活动。请先结束其他设备或 ASF 的游戏占用后重试。',
+  LOCAL_APP_FOLLOW_ACTIVE: '请先在复制／跟随状态中停止当前任务，再启动本机模拟。',
+  LOCAL_APP_PLAY_CONFIRMATION_REQUIRED: '启动本机模拟前，请先确认同一账号已结束 ASF 和其他设备的游戏占用。',
   LOCAL_APP_CONTEXT_CHANGED: '工具箱账号、本机 Steam 或模拟任务已变化，已停止旧操作。',
   LOCAL_APP_CONTEXT_UNAVAILABLE: '无法核实本机 Steam 与游戏状态，未继续模拟。',
   LOCAL_APP_GAME_ACTIVE: 'Steam 已将目标 AppID 标记为运行中，请使用真实游戏状态工具修改，或停止该 AppID 后再启动模拟',
@@ -39,6 +43,12 @@ const messages: Record<LocalAppSimulationErrorCode, string> = {
   LOCAL_APP_LIVE_RESTORE_REQUIRED: '真实游戏仍有锁定或恢复记录，请先解除锁定并安全恢复，再启动本机模拟。'
 }
 const failure = (code: LocalAppSimulationErrorCode) => new DomainError(code, messages[code])
+function checkPlayingPresence(presence: LocalAppPlayingPresence, context: LocalAppSimulationContext, retiredAppId: number | null = null): void {
+  if (!presence.inGame) return
+  const app = presence.appId
+  if (app !== null && (app === context.appId || context.activeAppIds.includes(app) || app === retiredAppId)) return
+  throw failure('LOCAL_APP_PLAYING_ELSEWHERE')
+}
 const safeError = (error: unknown): DomainError => error instanceof DomainError && Object.hasOwn(messages, error.code) ? failure(error.code as LocalAppSimulationErrorCode) : failure('LOCAL_APP_WORKER_UNAVAILABLE')
 const appIdValid = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0 && Number(value) <= 0xffffff
 const textValid = (value: unknown): value is string => typeof value === 'string' && isWellFormedPresenceText(value) && Buffer.byteLength(value) <= contract.presence.valueUtf8Bytes
@@ -354,6 +364,8 @@ export interface LocalAppSimulationServiceOptions {
   getWorkerPath(): string
   onChange?(snapshot: LocalAppSimulationSnapshot): void
   beforeStart?(): void | Promise<void>
+  hasFollowSession?(): boolean
+  readPlayingPresence(steamId: string, signal: AbortSignal): Promise<LocalAppPlayingPresence>
   readContext?(): Promise<LocalAppSimulationContext>
   readMonitorContext?(): Promise<LocalAppSimulationContext>
   readMetadata?(appId: number, language: 'schinese' | 'english', signal: AbortSignal): Promise<GameStatusAppInfo>
@@ -497,6 +509,11 @@ export class LocalAppSimulationService {
     }
     if (Object.keys(fields).length > contract.presence.maxKeys - (Object.hasOwn(fields, GROUP_SIZE_KEY) ? contract.presence.reservedGroupKeys - 1 : 0)) throw failure('LOCAL_APP_INVALID_INPUT')
     const generation = this.generation; const token = {}; const oldApp = this.value.status === 'running' ? this.value.appId : null
+    const launching = oldApp !== input.appId || !this.context
+    if (launching && input.externalPlayStopped !== true) throw failure('LOCAL_APP_PLAY_CONFIRMATION_REQUIRED')
+    if (this.options.hasFollowSession?.()) throw failure('LOCAL_APP_FOLLOW_ACTIVE')
+    const previousStatus = this.value.status
+    let hostTouched = false
     this.activityRevision++; this.operation = token; this.hostError = null; this.monitorFailures = 0; this.clearTimer(); this.value.status = 'starting'; this.value.busy = true; this.value.error = null; this.emit()
     this.diagnostic({ stage: 'start-requested', operation: oldApp === input.appId ? 'apply' : 'ready' })
     const permitted = () => this.current(generation) && this.operation === token
@@ -504,16 +521,33 @@ export class LocalAppSimulationService {
     const assert = () => { this.selected(input); if (!permitted()) throw failure('LOCAL_APP_CONTEXT_CHANGED'); if (this.hostError) throw this.hostError }
     try {
       assert()
-      await this.options.beforeStart?.(); assert()
-      if (oldApp !== null && oldApp !== input.appId) { await this.host.shutdown(); assert(); this.context = null; this.desired = {} }
+      let presence: LocalAppPlayingPresence = { inGame: false }
+      if (launching) {
+        const controller = new AbortController()
+        this.metadataAbort.add(controller)
+        try { presence = await this.options.readPlayingPresence(account.steamId, controller.signal) }
+        finally { this.metadataAbort.delete(controller) }
+        assert()
+      }
       const context = await this.checkedContext(account.steamId, input.appId, oldApp ?? undefined); assert()
+      checkPlayingPresence(presence, context)
+      if (this.options.hasFollowSession?.()) throw failure('LOCAL_APP_FOLLOW_ACTIVE')
+      await this.options.beforeStart?.(); assert()
       let read: LocalAppSimulationRead
-      if (oldApp !== input.appId || !this.context) {
+      if (launching) {
+        hostTouched = true
         await this.host.shutdown(); assert()
+        this.context = null; this.desired = {}
         const fresh = await this.checkedContext(account.steamId, input.appId); assert()
+        if (!sameLocalAppSteam(context, fresh)) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+        // The game we just retired can legitimately disappear from this second sample.
+        checkPlayingPresence(presence, fresh, oldApp)
         this.context = fresh
         read = await this.host.begin(fresh, input.appId, owned); assert()
-      } else { if (!sameLocalAppSteam(this.context, context)) throw failure('LOCAL_APP_CONTEXT_CHANGED'); read = await this.host.read(owned); assert() }
+      } else {
+        if (!this.context || !sameLocalAppSteam(this.context, context)) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+        read = await this.host.read(owned); assert()
+      }
       const changes: Record<string, string | null> = {}
       for (const key of Object.keys(this.desired)) if (!Object.hasOwn(fields, key)) changes[key] = null
       for (const [key, value] of Object.entries(fields)) if (this.desired[key] !== value) changes[key] = value
@@ -538,6 +572,12 @@ export class LocalAppSimulationService {
       this.schedule(generation)
     } catch (error) {
       if (permitted()) {
+        if (!hostTouched && error instanceof DomainError && ['LOCAL_APP_PLAYING_ELSEWHERE', 'LOCAL_APP_FOLLOW_ACTIVE', 'LOCAL_APP_GAME_ACTIVE', 'LOCAL_APP_LIVE_RESTORE_REQUIRED'].includes(error.code)) {
+          // A declined launch has no ownership of the current game or relay.
+          this.value.status = previousStatus
+          if (previousStatus === 'running') this.schedule(generation)
+          throw this.setError(error, generation)
+        }
         this.diagnostic({ stage: 'stop-requested', reason: 'context-change', code: safeError(error).code })
         this.context = null; this.desired = {}; this.clearTimer(); this.host.stop()
         this.value.status = 'error'; this.value.fields = {}; this.value.localizedString = null; this.value.verificationSource = null; delete this.value.submissionMode
