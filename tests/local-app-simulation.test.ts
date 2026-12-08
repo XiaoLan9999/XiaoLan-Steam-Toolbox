@@ -70,6 +70,37 @@ describe('local AppID simulation without personal CM or CEF', () => {
     expect(f.before).not.toHaveBeenCalled()
     expect(f.service.state()).toMatchObject({ status: 'idle', busy: false })
   })
+  it('starts once with local priority even while ASF is playing, and requires a new choice when switching targets', async () => {
+    const f = fixture()
+    f.presence.mockResolvedValue({ inGame: true, appId: 550 })
+    const input = { ...f.action(), externalPlayStopped: undefined, playSessionPolicy: 'prefer-local' as const, appId: 730 }
+    expect(await f.service.start(input)).toMatchObject({ status: 'running', appId: 730 })
+    expect(await f.service.start(input)).toMatchObject({ status: 'running', appId: 730 })
+    expect(f.presence).not.toHaveBeenCalled()
+    expect(f.host.calls.filter(call => call.op === 'begin')).toHaveLength(1)
+    await expect(f.service.start({ ...f.action(), externalPlayStopped: undefined, appId: 550 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAY_CONFIRMATION_REQUIRED' })
+    await expect(f.service.start({ ...f.action(), playSessionPolicy: 'protect-remote', appId: 550 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAYING_ELSEWHERE' })
+    expect(f.service.state()).toMatchObject({ status: 'running', appId: 730 })
+  })
+  it('enforces local game, identity and follow-session checks even after choosing local priority', async () => {
+    const f = fixture()
+    const input = { ...f.action(), externalPlayStopped: undefined, appId: 730, playSessionPolicy: 'prefer-local' as const }
+    f.setContext({ activeAppIds: [730] })
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_GAME_ACTIVE' })
+    f.following.mockReturnValue(true)
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_FOLLOW_ACTIVE' })
+    f.following.mockReturnValue(false)
+    f.setContext({ steamId: '76561198000000002', activeAppIds: [] })
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_CHANGED' })
+    expect(f.presence).not.toHaveBeenCalled()
+    expect(f.host.calls.filter(call => call.op === 'begin')).toHaveLength(0)
+  })
+  it.each([true, null, 'force', {}])('rejects an invalid IPC play session policy %j', async value => {
+    const f = fixture()
+    await expect(f.service.start({ ...f.action(), appId: 730, playSessionPolicy: value as 'prefer-local' })).rejects.toMatchObject({ code: 'LOCAL_APP_INVALID_INPUT' })
+    expect(f.detector).not.toHaveBeenCalled()
+    expect(f.host.calls).toEqual([])
+  })
   it('allows the existing local-game workflow when the observed game matches a running local app', async () => {
     const f = fixture()
     f.setContext({ activeAppIds: [550] })
@@ -185,6 +216,40 @@ describe('local AppID simulation without personal CM or CEF', () => {
     expect(f.host.calls.filter(call => call.op === 'apply')).toHaveLength(1)
     await f.service.start({ ...input, presence: { displayToken: '#Fixture', values: { status: 'Two' } } })
     expect(f.host.calls.filter(call => call.op === 'apply').at(-1)!.changes).toEqual({ status: 'Two' })
+  })
+  it('repairs only missing desired public fields on the next explicit edit after reconnect', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const input = { ...f.action(), appId: 730, unverifiedPresence: { desc: 'Room', status: 'Playing', map: 'Before' } }
+    await f.service.start(input)
+    f.host.calls.length = 0
+    f.detector.mockRejectedValueOnce(new Error('synthetic disconnect'))
+    await vi.advanceTimersByTimeAsync(3000)
+    delete f.host.fields.desc
+    f.host.fields.map = 'Replaced'
+    f.host.fields.other = 'Preserve'
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.service.state().connectionPending).toBeUndefined()
+    expect(f.host.calls).toEqual([])
+    const edit = { ...input, unverifiedPresence: { desc: 'Room', status: 'Playing' } }
+    await f.service.start(edit)
+    await f.service.start(edit)
+    expect(f.host.calls.filter(call => call.op === 'apply').map(call => call.changes)).toEqual([{ desc: 'Room' }])
+    expect(f.host.fields).toEqual({ desc: 'Room', status: 'Playing', map: 'Replaced', other: 'Preserve' })
+  })
+  it('allows the next explicit update to restore a lost display whose token is redacted by Steam', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const input = { ...f.action(), appId: 730, unverifiedPresence: { steam_display: '#Fixture' } }
+    await f.service.start(input)
+    f.host.calls.length = 0
+    f.detector.mockRejectedValueOnce(new Error('synthetic disconnect'))
+    await vi.advanceTimersByTimeAsync(6000)
+    delete f.host.fields.steam_display
+    expect(f.host.calls).toEqual([])
+    await f.service.start(input)
+    await f.service.start(input)
+    expect(f.host.calls.filter(call => call.op === 'apply').map(call => call.changes)).toEqual([{ steam_display: '#Fixture' }])
   })
   it('updates substatus without stopping or changing other games', async () => {
     const f = fixture(); await f.service.inspect({ ...f.action(), appId: 730 })

@@ -82,16 +82,104 @@ describe('local AppID simulation UI', () => {
     expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, externalPlayStopped: true })
   })
 
+  it.each(['zh', 'en'] as const)('submits local priority once and only for the selected launch in %s', async language => {
+    const f = await fixture({ language })
+    const start = language === 'zh' ? '启动本机模拟' : 'Start local simulation'
+    const local = language === 'zh' ? '本次优先本机' : 'Prefer this PC for this launch'
+    await f.click(start)
+    expect(f.button(language === 'zh' ? '取消' : 'Cancel').autoFocus).toBe(true)
+    expect(f.button(local).autoFocus).not.toBe(true)
+    expect(text(f.root())).toContain(language === 'zh' ? 'Steam 可能中断 ASF' : 'Steam may interrupt play on ASF')
+    const staleLocal = f.button(local).onClick
+    await f.click(language === 'zh' ? '取消' : 'Cancel')
+    await f.click(start)
+    staleLocal()
+    expect(f.api.start).not.toHaveBeenCalled()
+    const preferLocal = f.button(local).onClick
+    const protectRemote = f.button(f.confirmLabel).onClick
+    preferLocal(); preferLocal(); protectRemote(); await f.settle()
+    const context = { accountId: account.id, sessionId: base.sessionId, appId: info.appId }
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ ...context, playSessionPolicy: 'prefer-local' })
+    await f.click(language === 'zh' ? '更新子消息' : 'Update substatus')
+    expect(f.api.start).toHaveBeenNthCalledWith(2, context)
+    await f.click(language === 'zh' ? '停止本机模拟' : 'Stop local simulation')
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenNthCalledWith(3, { ...context, externalPlayStopped: true })
+  })
+
+  it('waits through a disconnect and unlocks editing only after a verified reconnect', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId, appInfo: info, localizedString: 'Cached substatus' }
+    const f = await fixture({ initial: running })
+    const oldUpdate = f.button('Update substatus').onClick
+    const oldInspect = f.button('Read game and substatus templates').onClick
+    f.emit({ ...running, connectionPending: true })
+    expect(text(f.root())).toContain('Waiting for Steam to reconnect')
+    expect(text(f.root())).toContain(`simulation for AppID ${info.appId} is still open`)
+    expect(text(f.root())).not.toContain('The local interface is verified')
+    expect(text(f.root())).not.toContain('Cached substatus')
+    expect(f.button('Update substatus').disabled).toBe(true)
+    expect(f.button('Read game and substatus templates').disabled).toBe(true)
+    expect(f.button('Stop local simulation').disabled).toBe(false)
+    oldUpdate(); oldInspect(); await f.settle()
+    f.emit(running)
+    expect(f.api.start).not.toHaveBeenCalled()
+    expect(f.api.inspect).not.toHaveBeenCalled()
+    expect(f.api.stop).not.toHaveBeenCalled()
+    expect(text(f.root())).not.toContain('Waiting for Steam to reconnect')
+    expect(f.button('Update substatus').disabled).toBe(false)
+    await f.click('Update substatus')
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId })
+  })
+
+  it('invalidates a switch prompt while disconnected and allows manual stop', async () => {
+    const active = { ...base, status: 'running' as const, appId: 730 }
+    const f = await fixture({ initial: active })
+    await f.click('Start local simulation')
+    const preferLocal = f.button('Prefer this PC for this launch').onClick
+    f.emit({ ...active, connectionPending: true })
+    expect(text(f.root())).not.toContain('Prefer this PC for this launch')
+    preferLocal()
+    expect(f.api.start).not.toHaveBeenCalled()
+    await f.click('Stop local simulation')
+    expect(f.api.stop).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId })
+    expect(text(f.root())).not.toContain('Waiting for Steam to reconnect')
+  })
+
+  it('keeps a newly reported disconnect visible when an earlier update reply arrives', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId }
+    const f = await fixture({ initial: running })
+    const delayed = pending<LocalAppSimulationSnapshot>()
+    f.api.start.mockReturnValueOnce(delayed.promise)
+    await f.click('Update substatus')
+    f.emit({ ...running, connectionPending: true })
+    delayed.resolve(running); await f.settle()
+    expect(text(f.root())).toContain('Waiting for Steam to reconnect')
+    expect(f.button('Update substatus').disabled).toBe(true)
+    expect(f.button('Stop local simulation').disabled).toBe(false)
+  })
+
+  it('does not let a previous Stop callback stop a new session', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId }
+    const f = await fixture({ initial: running })
+    const oldStop = f.button('Stop local simulation').onClick
+    f.emit({ ...running, sessionId: 'new-session' })
+    oldStop(); await f.settle()
+    expect(f.api.stop).not.toHaveBeenCalled()
+    await f.click('Stop local simulation')
+    expect(f.api.stop).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: 'new-session' })
+  })
+
   it.each(['account', 'session', 'AppID'] as const)('invalidates an unanswered prompt after a change of %s', async kind => {
     const f = await fixture()
     await f.click('Start local simulation')
     const staleClick = f.button(f.confirmLabel).onClick
+    const staleLocal = f.button('Prefer this PC for this launch').onClick
     if (kind === 'account') f.props.account = { ...account, id: 'other-account' }
     else if (kind === 'session') f.emit({ ...base, sessionId: 'other-session' })
     else f.props.appIdText = '730'
     f.render(); await f.settle()
     expect(text(f.root())).not.toContain(f.confirmLabel)
-    staleClick()
+    staleClick(); staleLocal()
     expect(f.api.start).not.toHaveBeenCalled()
   })
 
