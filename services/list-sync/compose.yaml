@@ -1,0 +1,17 @@
+services:
+  sync:
+    build: .
+    restart: unless-stopped
+    environment:
+      SYNC_TOKEN: ${SYNC_TOKEN:?Set SYNC_TOKEN in .env}
+    ports:
+      - "127.0.0.1:47281:47281"
+    volumes:
+      - lists:/var/lib/list-sync
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  lists:
