@@ -31,7 +31,10 @@ export function registerToolboxCloud(register: Register, client: ToolboxCloudCli
     const signedIn = await client.authenticate(mode, input)
     profile.reset()
     settingsIssue = null
-    if (signedIn.sessionId) await openSettings(signedIn.sessionId, mode === 'register')
+    if (signedIn.sessionId) {
+      await openSettings(signedIn.sessionId, mode === 'register')
+      client.assertSession(signedIn.sessionId)
+    }
     return state()
   })
   register('cloud:logout', async (session: string) => {

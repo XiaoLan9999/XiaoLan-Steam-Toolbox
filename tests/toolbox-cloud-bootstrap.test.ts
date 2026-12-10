@@ -145,7 +145,7 @@ it('discards late bootstrap downloads and leaves the next toolbox user and local
   const next = await device.sign('login', bob, true)
   expect(device.store.readCloudSettings()).toEqual(dark)
   release(Response.json(light, { headers: { ETag: '"' + 'a'.repeat(64) + '"' } }))
-  await pending
+  await expect(pending).rejects.toMatchObject({ code: 'cloud.error.sessionChanged' })
   expect(await device.invoke('state')).toMatchObject({ sessionId: next.sessionId, username: bob, settingsIssue: null })
   expect(device.store.readCloudSettings()).toEqual(dark)
   expect(await device.status(next.sessionId!)).toMatchObject({ linked: true, auto: true })
