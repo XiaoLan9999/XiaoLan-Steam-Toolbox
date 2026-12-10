@@ -9,6 +9,22 @@ export interface ListSnapshot {
   groups: { name: string; color: string; members: string[] }[]
 }
 
+export interface CloudSettingsDocument {
+  version: 1
+  language: 'zh-CN' | 'en'
+  theme: 'light' | 'dark'
+  energySavingEnabled: boolean
+  windowCloseMode: 'ask' | 'tray' | 'quit'
+}
+
+export function parseCloudSettings(value: unknown): CloudSettingsDocument {
+  const { version, language, theme, energySavingEnabled, windowCloseMode } = record(value,
+    ['version', 'language', 'theme', 'energySavingEnabled', 'windowCloseMode'])
+  if (version !== 1 || (language !== 'zh-CN' && language !== 'en') || (theme !== 'light' && theme !== 'dark')
+      || typeof energySavingEnabled !== 'boolean' || (windowCloseMode !== 'ask' && windowCloseMode !== 'tray' && windowCloseMode !== 'quit')) invalid()
+  return { version, language, theme, energySavingEnabled, windowCloseMode }
+}
+
 function invalid(): never {
   throw new Error('Invalid list snapshot')
 }

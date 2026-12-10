@@ -4,6 +4,7 @@ import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import './account-checks.mjs'
 import { MAX_LIST_BYTES, MAX_LIST_IDS, parseListSnapshot } from './schema.ts'
 import { createListServer } from './server.mjs'
 

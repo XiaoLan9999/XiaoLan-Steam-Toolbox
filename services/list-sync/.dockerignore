@@ -1,4 +1,5 @@
 *
 !schema.ts
 !server.mjs
+!accounts.mjs
 !Dockerfile

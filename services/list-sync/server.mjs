@@ -4,26 +4,23 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { MAX_LIST_BYTES, parseListSnapshot } from './schema.ts'
+import { MAX_LIST_BYTES, parseListSnapshot, parseCloudSettings } from './schema.ts'
+import { openAccountStore, RequestError } from './accounts.mjs'
 
 const hash = value => createHash('sha256').update(value).digest()
 const validToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(value)
 const strongTag = /^"[a-f0-9]{64}"$/
 
-class RequestError extends Error {
-  constructor(status) {
-    super('Request rejected')
-    this.status = status
-  }
-}
-
-function readBody(req) {
+function readBody(req, limit) {
+  if (!/^application\/json\s*(;\s*charset\s*=\s*utf-8\s*)?$/i.test(req.headers['content-type'] ?? '')
+      || req.headers['content-encoding']) throw new RequestError(415)
+  if (Number(req.headers['content-length']) > limit) throw new RequestError(413)
   return new Promise((resolve, reject) => {
     let bytes = 0
     const chunks = []
     const collect = chunk => {
       bytes += chunk.length
-      if (bytes <= MAX_LIST_BYTES) chunks.push(chunk)
+      if (bytes <= limit) chunks.push(chunk)
       else {
         req.off('data', collect)
         chunks.length = 0
@@ -32,25 +29,26 @@ function readBody(req) {
     }
     req.on('data', collect)
     req.on('end', () => {
-      if (bytes <= MAX_LIST_BYTES) resolve(Buffer.concat(chunks, bytes))
+      if (bytes <= limit) resolve(Buffer.concat(chunks, bytes))
     })
     req.on('error', () => reject(new RequestError(400)))
   })
 }
 
-function snapshotForWire(bytes, owner) {
+function json(bytes, validate) {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    return JSON.stringify(parseListSnapshot(JSON.parse(text), owner))
+    return validate(JSON.parse(text))
   } catch {
     throw new RequestError(400)
   }
 }
 
-export function createListServer({ stateDirectory, token }) {
-  if (!validToken(token)) throw new Error('Set SYNC_TOKEN to 32–256 base64url characters')
-  const tokenHash = hash(token)
+export function createListServer({ stateDirectory, token, registration = 'open' }) {
+  if (token && !validToken(token)) throw new Error('Set SYNC_TOKEN to 32–256 base64url characters')
+  const tokenHash = token ? hash(token) : null
   mkdirSync(stateDirectory, { recursive: true, mode: 0o700 })
+  const accounts = openAccountStore(stateDirectory, registration)
   const db = new DatabaseSync(join(stateDirectory, 'lists.sqlite'))
   db.exec(`
     PRAGMA busy_timeout = 3000;
@@ -69,15 +67,35 @@ export function createListServer({ stateDirectory, token }) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     try {
-      const auth = /^Bearer ([A-Za-z0-9_-]{32,256})$/i.exec(req.headers.authorization ?? '')
-      if (!auth || !timingSafeEqual(hash(auth[1]), tokenHash)) {
-        res.setHeader('WWW-Authenticate', 'Bearer')
-        throw new RequestError(401)
+      const bearer = /^Bearer ([A-Za-z0-9_-]{32,256})$/i.exec(req.headers.authorization ?? '')?.[1]
+      const endpoint = /^\/v2\/auth\/(register|login|logout)$/.exec(req.url)?.[1]
+      if (endpoint) {
+        if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); throw new RequestError(405) }
+        if (endpoint === 'logout') {
+          if (Number(req.headers['content-length'] ?? 0) !== 0 || req.headers['transfer-encoding']) throw new RequestError(400)
+          accounts.logout(bearer)
+          res.writeHead(204)
+          res.end()
+        } else {
+          const body = json(await readBody(req, 2048), value => value)
+          const result = await accounts.authenticate(endpoint, body, req.socket.remoteAddress ?? '')
+          res.writeHead(endpoint === 'register' ? 201 : 200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify(result))
+        }
+        return
       }
-      const owner = /^\/v1\/lists\/([0-9]{17})$/.exec(req.url)?.[1]
-      if (!owner) throw new RequestError(404)
+      const isAccount = req.url.startsWith('/v2/')
+      let resource
+      if (isAccount) {
+        accounts.principal(bearer)
+        resource = req.url === '/v2/settings' ? 'settings' : /^\/v2\/lists\/([0-9]{17})$/.exec(req.url)?.[1]
+      } else {
+        if (!tokenHash || !bearer || !timingSafeEqual(hash(bearer), tokenHash)) throw new RequestError(401)
+        resource = /^\/v1\/lists\/([0-9]{17})$/.exec(req.url)?.[1]
+      }
+      if (!resource) throw new RequestError(404)
       if (req.method === 'GET') {
-        const row = select.get(owner)
+        const row = isAccount ? accounts.read(bearer, resource) : select.get(resource)
         if (!row) throw new RequestError(404)
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ETag: row.etag })
         res.end(row.body)
@@ -94,23 +112,24 @@ export function createListServer({ stateDirectory, token }) {
       if (absent === undefined ? !strongTag.test(expected) : absent !== '*' || expected !== undefined) {
         throw new RequestError(400)
       }
-      if (!/^application\/json\s*(;\s*charset\s*=\s*utf-8\s*)?$/i.test(req.headers['content-type'] ?? '')
-          || req.headers['content-encoding']) throw new RequestError(415)
-      if (Number(req.headers['content-length']) > MAX_LIST_BYTES) throw new RequestError(413)
-      const body = snapshotForWire(await readBody(req), owner)
+      const settings = resource === 'settings'
+      const body = JSON.stringify(json(await readBody(req, settings ? 2048 : MAX_LIST_BYTES),
+        settings ? parseCloudSettings : value => parseListSnapshot(value, resource)))
       const etag = '"' + hash(body).toString('hex') + '"'
       // One conditional SQLite statement covers comparison and commit, including racing connections.
-      const result = absent === '*' ? insert.run(body, etag, owner) : update.run(body, etag, owner, expected)
-      if (result.changes === 0) throw new RequestError(412)
+      const changes = isAccount ? accounts.write(bearer, resource, body, etag, expected ?? null)
+        : (absent === '*' ? insert.run(body, etag, resource) : update.run(body, etag, resource, expected)).changes
+      if (changes === 0) throw new RequestError(412)
       res.writeHead(204, { ETag: etag })
       res.end()
     } catch (error) {
+      if (error instanceof RequestError && error.status === 401) res.setHeader('WWW-Authenticate', 'Bearer')
       res.writeHead(error instanceof RequestError ? error.status : 500, { Connection: 'close' })
       res.end()
     }
   })
   server.maxConnections = 80
-  server.on('close', () => db.close())
+  server.on('close', () => { db.close(); accounts.close() })
   return server
 }
 
@@ -119,7 +138,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const host = process.env.SYNC_HOST ?? '127.0.0.1'
   const port = Number(process.env.SYNC_PORT ?? 47281)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SYNC_PORT')
-  const server = createListServer({ stateDirectory: process.env.SYNC_DATA ?? './state', token: process.env.SYNC_TOKEN })
+  const server = createListServer({ stateDirectory: process.env.SYNC_DATA ?? './state', token: process.env.SYNC_TOKEN,
+    registration: process.env.SYNC_REGISTRATION })
   server.listen(port, host, () => console.log('List sync server ready'))
   process.once('SIGTERM', () => server.close())
   process.once('SIGINT', () => server.close())
