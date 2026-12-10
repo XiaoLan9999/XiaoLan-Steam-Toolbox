@@ -271,8 +271,8 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
         </div>
       </div>
       {addingAccount && <p className="game-status-notice info" role="status">{t(
-        '在 Steam 客户端登录要添加的账号并勾选「记住我」。如果已登录其他账号，可从 Steam 菜单选择「更改账号」再添加。完成后回到这里点「刷新列表」。',
-        'Sign in to the account in Steam and select “Remember me”. If another account is signed in, choose “Change Account” from the Steam menu to add one. Then return here and select “Refresh list”.'
+        '在 Steam 客户端登录要添加的账号并勾选「记住我」。如果已登录其他账号，可从 Steam 菜单选择「更改账号」再添加。完成后回到这里点「刷新列表」',
+        'Sign in to the account in Steam and select “Remember me”. If another account is signed in, choose “Change Account” from the Steam menu to add one. Then return here and select “Refresh list”'
       )}</p>}
       <div className="game-status-notice info steam-account-switch-help">
         <strong>{t('双击账号直接强制切换，不再弹出确认窗口', 'Double-click an account to switch immediately without a confirmation dialog')}</strong>
