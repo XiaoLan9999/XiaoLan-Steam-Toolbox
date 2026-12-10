@@ -77,6 +77,8 @@ describe('stable profile directory', () => {
     expect(guard).toBeGreaterThan(0)
     expect(guard).toBeLessThan(ready.indexOf('applyPendingDataImport('))
     expect(guard).toBeLessThan(ready.indexOf('new SqliteStore('))
+    const afterImport = ready.slice(ready.indexOf('await applyPendingDataImport('), ready.indexOf('new SqliteStore('))
+    expect(afterImport).toContain('if (shuttingDown) return')
     expect(source).toContain('hasSingleInstanceLock = initializeProfileDirectory(app)')
   })
 })

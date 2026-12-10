@@ -217,6 +217,8 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
+  // A quit request may have arrived while checking a pending import.
+  if (shuttingDown) return
   store = new SqliteStore(
     join(app.getPath('userData'), 'steam-friend-commenter.sqlite3'),
     createSecretCipher()
