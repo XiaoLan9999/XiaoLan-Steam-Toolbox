@@ -96,7 +96,8 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
 }): React.JSX.Element {
   const { t, language } = useI18n()
   const [snapshot, setSnapshot] = useState<SteamCachedAccountsSnapshot | null>(null)
-  const [operation, setOperation] = useState<'refresh' | 'switch' | 'action' | null>(null)
+  const [operation, setOperation] = useState<'refresh' | 'switch' | 'action' | 'open-client' | null>(null)
+  const [addingAccount, setAddingAccount] = useState(false)
   const [error, setError] = useState<SteamCachedAccountsError | 'unavailable' | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ steamId: string; x: number; y: number } | null>(null)
@@ -131,7 +132,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
   }, [menu])
   useEffect(() => {
     const epoch = ++generation.current
-    setSnapshot(null); setError(null); setOperation(null); setMenu(null); setNoteEditor(null); setNotice(null); pending.current = false
+    setSnapshot(null); setError(null); setOperation(null); setMenu(null); setNoteEditor(null); setNotice(null); setAddingAccount(false); pending.current = false
     quickPending.current.clear()
     if (visible) {
       pending.current = true; setOperation('refresh')
@@ -159,6 +160,22 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     return () => clearTimeout(timer)
   }, [api, visible, operation, error, snapshot?.busy, snapshot?.status])
   const busy = operation !== null || snapshot?.busy === true || snapshot?.status === 'switching' || snapshot?.error === 'STEAM_CACHE_RECOVERY_REQUIRED'
+  const addAccount = async (): Promise<void> => {
+    if (!visible || busy || pending.current || !api.openClient) return
+    const epoch = generation.current
+    pending.current = true
+    setOperation('open-client'); setAddingAccount(true); setMenu(null); setError(null); setNotice(null)
+    try {
+      await api.openClient()
+    } catch (failure) {
+      if (epoch === generation.current) {
+        setError(failure && typeof failure === 'object' && 'code' in failure && failure.code === 'STEAM_CACHE_BUSY'
+          ? 'STEAM_CACHE_BUSY' : 'STEAM_CACHE_LAUNCH_FAILED')
+      }
+    } finally {
+      if (epoch === generation.current) { pending.current = false; setOperation(null) }
+    }
+  }
   const run = async (steamId?: string, mode?: 'online' | 'offline'): Promise<void> => {
     if (!visible || pending.current || steamId && (busy || !snapshot?.revision || !snapshot.accounts.some(account => account.steamId === steamId))) return
     const epoch = generation.current
@@ -171,7 +188,10 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
           refreshed = true
           const current = await api.state()
           if (epoch === generation.current) apply(current)
-        } else apply(value)
+        } else {
+          apply(value)
+          if (addingAccount && !value.error && value.accounts.some(account => !snapshot?.accounts.some(old => old.steamId === account.steamId))) setAddingAccount(false)
+        }
       }
     } catch (failure) {
       const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : null
@@ -242,15 +262,18 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
   const menuAccount = snapshot?.accounts.find(account => account.steamId === menu?.steamId)
   const shownError = snapshot?.error === 'STEAM_CACHE_RECOVERY_REQUIRED' ? snapshot.error : error ?? snapshot?.error
   return <section className="game-status-panel steam-cached-accounts-panel" hidden={!visible} aria-label={t('Steam 客户端缓存账号', 'Steam client cached accounts')}>
-    <header className="game-status-heading"><div><span className="game-status-eyebrow">STEAM CLIENT</span>
-      <h2>{t('客户端账号切换', 'Client account switching')}</h2>
-      <p>{t('查看本机 Steam 记住的账号，再由你选择切换', 'View accounts remembered by the local Steam client and choose when to switch')}</p>
-    </div><span className="game-status-badge">{t('本机缓存，不是工具箱账号', 'Local cache, not toolbox accounts')}</span></header>
     <section className="game-status-card">
-      <div className="game-status-section-title"><div><h3>{t('Steam 记住的账号', 'Accounts remembered by Steam')}</h3>
-        <p>{t('这里不会切换工具箱当前账号，也不会导入或复制账号密码', 'This does not change the current toolbox account or import or copy account passwords')}</p></div>
-        <button disabled={operation !== null || !visible} onClick={() => void run()}>{operation === 'refresh' ? t('正在读取…', 'Reading…') : t('刷新列表', 'Refresh list')}</button>
+      <div className="game-status-section-title"><div><h2>{t('Steam 记住的账号', 'Accounts remembered by Steam')}</h2>
+        <p>{t('本机缓存，不是工具箱账号', 'Local cache, not toolbox accounts')}</p></div>
+        <div className="game-status-actions">
+          <button type="button" className="primary" disabled={busy || !visible || !api.openClient} onClick={() => void addAccount()}>{t('新增账号', 'Add account')}</button>
+          <button type="button" disabled={operation !== null || !visible} onClick={() => void run()}>{operation === 'refresh' ? t('正在读取…', 'Reading…') : t('刷新列表', 'Refresh list')}</button>
+        </div>
       </div>
+      {addingAccount && <p className="game-status-notice info" role="status">{t(
+        '在 Steam 客户端登录要添加的账号并勾选「记住我」。如果已登录其他账号，可从 Steam 菜单选择「更改账号」再添加。完成后回到这里点「刷新列表」。',
+        'Sign in to the account in Steam and select “Remember me”. If another account is signed in, choose “Change Account” from the Steam menu to add one. Then return here and select “Refresh list”.'
+      )}</p>}
       <div className="game-status-notice info steam-account-switch-help">
         <strong>{t('双击账号直接强制切换，不再弹出确认窗口', 'Double-click an account to switch immediately without a confirmation dialog')}</strong>
         <p>{t('将强制结束当前 Steam 客户端及其网页辅助进程，可能中断游戏连接或丢失未保存的客户端状态；不会结束游戏进程', 'Steam and its web helper processes will be force-closed. Game connections or unsaved client state may be lost; game processes are not terminated')}</p>
@@ -262,7 +285,6 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
       {shownError && <p className="game-status-notice error" role="alert">{steamCachedAccountsError(shownError, t)}</p>}
       {notice && <p className="game-status-notice success" role="status">{notice}</p>}
       {Boolean(snapshot?.hiddenCount) && api.restoreHidden && <div className="game-status-actions"><button disabled={operation !== null || !visible} onClick={() => void restore()}>{t(`显示已隐藏账号（${snapshot!.hiddenCount}）`, `Show hidden accounts (${snapshot!.hiddenCount})`)}</button></div>}
-      <p className="game-status-help">{t('单击选择，双击头像或名称切换；也可使用“切换”按钮或右键菜单。切换后列表自动更新，无需手动刷新。头像仅使用本机缓存的静态图片', 'Click to select; double-click the avatar or name to switch, or use Switch or the context menu. The list updates after switching without a manual refresh. Avatars use static local cache images only')}</p>
       {snapshot && snapshot.accounts.length > 0 ? <div className="steam-account-grid" aria-label={t('本机账号卡片', 'Local account cards')}>
         {snapshot.accounts.map(account => <article key={account.steamId} className={`steam-account-card${selectedId === account.steamId ? ' selected' : ''}`}
           onContextMenu={event => { event.preventDefault(); showMenu(account.steamId, event.clientX, event.clientY) }}>
@@ -289,7 +311,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
               onClick={event => { const box = event.currentTarget.getBoundingClientRect(); showMenu(account.steamId, box.right, box.bottom) }}>…</button></div>
         </article>)}
       </div> : !busy && !shownError && <div className="game-status-empty"><h3>{t('暂无可读取的客户端账号', 'No cached client accounts found')}</h3>
-        <p>{t('先在 Steam 客户端登录并记住账号，然后刷新列表；不会自动扫描其它目录或获取密码', 'Sign in through Steam and let the client remember the account, then refresh this list. No other directories or passwords are scanned')}</p></div>}
+      </div>}
     </section>
     {menu && menuAccount && <div className="steam-account-context-menu" role="menu" aria-label={t('账号操作菜单', 'Account actions menu')} style={{ left: menu.x, top: menu.y }}>
       <strong>{menuAccount.note || menuAccount.displayName || menuAccount.accountName}</strong>

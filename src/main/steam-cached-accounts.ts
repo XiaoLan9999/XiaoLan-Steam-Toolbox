@@ -178,6 +178,16 @@ export class SteamCachedAccountsService {
   hasWork(): boolean { return this.busy }
   dispose(): void { this.closing = true }
   shutdown(): Promise<void> { this.dispose(); return this.finished }
+  async openClient(openExternal: (url: string) => Promise<void>): Promise<void> {
+    if (this.busy || this.closing) throw error('STEAM_CACHE_BUSY')
+    this.busy = true
+    try {
+      const opening = openExternal('steam://open/games')
+      this.finished = opening.catch(() => {})
+      await opening
+    } catch { throw error('STEAM_CACHE_LAUNCH_FAILED') }
+    finally { this.busy = false }
+  }
   peekAccount(steamId: string, revision: string): { root: string; account: SteamCachedAccount } {
     const account = this.value.accounts.find(value => value.steamId === steamId)
     if (!revision || revision !== this.value.revision || revision !== this.cache?.revision || !account || !this.value.steamPath) throw error('STEAM_CACHE_CHANGED')
@@ -218,7 +228,8 @@ export class SteamCachedAccountsService {
       const steamRunning = await this.options.runtime.isRunning()
       if (this.busy || version !== this.stateVersion) return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
       this.cache = { revision: current.revision }
-      this.value = { ...this.value, revision: current.revision, steamPath: current.root, accounts: current.accounts, steamRunning, busy: false, error: null }
+      this.value = { ...this.value, revision: current.revision, steamPath: current.root, accounts: current.accounts, steamRunning, busy: false,
+        status: this.value.status === 'error' ? 'idle' : this.value.status, error: null }
     } catch (failure) {
       if (this.busy || version !== this.stateVersion) return { ...this.value, accounts: this.value.accounts.map(value => ({ ...value })) }
       this.cache = null; this.value = { ...this.value, revision: '', accounts: [], steamPath: null, busy: false, status: 'error', error: failure instanceof DomainError ? failure.code as SteamCachedAccountsError : 'STEAM_CACHE_UNAVAILABLE' }

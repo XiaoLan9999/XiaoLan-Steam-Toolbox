@@ -64,6 +64,7 @@ const api: SteamFriendCommenterApi = {
   },
   setWindowCloseMode: mode => invoke<void>('settings:windowClose', mode),
   cachedAccounts: {
+    openClient: () => invoke<void>('cachedAccounts:openClient'),
     action: input => invoke<SteamCachedAccountActionResult>('cachedAccounts:action', input),
     avatar: input => invoke<string | null>('cachedAccounts:avatar', input),
     restoreHidden: () => invoke<SteamCachedAccountsSnapshot>('cachedAccounts:restoreHidden'),

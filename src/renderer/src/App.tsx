@@ -40,6 +40,7 @@ restoreCachedTheme()
 type Tab = 'home' | 'friends' | 'compose' | 'history' | 'tools' | 'screenshots' | 'game-status' | 'steam-accounts' | 'authenticator'
 
 const cachedAccountsApi: SteamCachedAccountsApi | undefined = window.steamCommenter.cachedAccounts ? {
+  openClient: async () => unwrap(await window.steamCommenter.cachedAccounts!.openClient()),
   action: async input => unwrap(await window.steamCommenter.cachedAccounts!.action!(input)),
   avatar: async input => unwrap(await window.steamCommenter.cachedAccounts!.avatar!(input)),
   restoreHidden: async () => unwrap(await window.steamCommenter.cachedAccounts!.restoreHidden!()),
@@ -416,8 +417,7 @@ export default function App(): React.JSX.Element {
             onSignIn={() => setLoginOpen(true)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
-                <p>{tab === 'steam-accounts' ? t('双击客户端缓存账号 · 强制结束 Steam 后切换', 'Double-click a cached client account · Force-close Steam and switch') : t('导入已有 maFile · 本机加密保存 · 显示 Steam Guard 验证码', 'Import an existing maFile · Encrypted local storage · Steam Guard codes')}</p></div>
+              <h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={!settingsOpen && !loginOpen} />
@@ -427,7 +427,7 @@ export default function App(): React.JSX.Element {
         ) : tab === 'game-status' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('游戏状态与自定义', 'Game status & presence')}</h1><p>{t('自定义游戏显示 · 实际游玩参数实验性修改', 'Custom game presence · Experimental live-game status editing')}</p></div>
+              <h1>{t('游戏状态与自定义', 'Game status & presence')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content"><GameStatusPanel activeAccount={activeAccount} api={gameStatusApi} localSimulationApi={localAppSimulationApi} statusCopyApi={statusCopyApi} personaLockApi={personaLockApi} /></section>
@@ -435,7 +435,7 @@ export default function App(): React.JSX.Element {
         ) : tab === 'screenshots' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('Steam 截图工具', 'Steam screenshots')}</h1><p>{t('选择用户与游戏 · 准备本地截图 · 从 Steam 上传', 'Choose a user and game · Prepare screenshots · Upload from Steam')}</p></div>
+              <h1>{t('Steam 截图工具', 'Steam screenshots')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content"><ScreenshotToolsPanel visible={!settingsOpen && !loginOpen} runAction={runAction} /></section>
@@ -443,7 +443,7 @@ export default function App(): React.JSX.Element {
         ) : tab === 'tools' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('艺术作品与小工具', 'Artwork & tools')}</h1><p>{t('长图上传助手 · 背景裁剪预览', 'Long artwork assistant · Background crop preview')}</p></div>
+              <h1>{t('艺术作品与小工具', 'Artwork & tools')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content"><ArtworkToolsPanel account={activeAccount} visible={!settingsOpen && !loginOpen && !busy} /></section>
@@ -503,7 +503,6 @@ export default function App(): React.JSX.Element {
             <div className="welcome-orbit">
               <div>S</div>
             </div>
-            <p className="eyebrow">LOCAL-FIRST STEAM TOOL</p>
             <h1>{t('先连接一个 Steam 账号', 'Connect a Steam account')}</h1>
             <p>{t('使用 Steam 手机应用扫码最安全。应用只保存 DPAPI 加密后的自动登录令牌，不保存密码', 'Scan with the Steam mobile app. Only DPAPI-encrypted login tokens are stored, never passwords')}</p>
             <button className="primary" onClick={() => setLoginOpen(true)}>

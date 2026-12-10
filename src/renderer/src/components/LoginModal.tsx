@@ -288,7 +288,6 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
         <button className="modal-close" onClick={close} aria-label={t('关闭', 'Close')}>
           ×
         </button>
-        <p className="eyebrow">ADD STEAM ACCOUNT</p>
         <h2>{t('连接 Steam 账号', 'Connect a Steam account')}</h2>
         <div className="segmented">
           <button className={mode === 'qr' ? 'active' : ''} onClick={() => void switchMode('qr')}>

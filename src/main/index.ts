@@ -873,6 +873,10 @@ function registerIpcHandlers(): void {
     requireAuthenticatorVisible(); return authenticatorEnrollment!.exportPendingBackup(input.id, selected.filePath)
   }))
   handle('cachedAccounts:state', readCachedProfiles)
+  handle('cachedAccounts:openClient', () => {
+    if (screenshotImportInProgress) throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
+    return cachedAccounts!.openClient(url => shell.openExternal(url))
+  })
   handle('cachedAccounts:switch', async (input: SteamCachedAccountSwitch) => decorateCachedProfiles(await cachedAccounts!.switchAccount(input)))
   handle('cachedAccounts:restoreHidden', async () => {
     for (const [id, value] of Object.entries(store.getSteamCacheProfilePreferences())) if (value.hidden) store.setSteamCacheProfilePreference(id, { ...value, hidden: false })

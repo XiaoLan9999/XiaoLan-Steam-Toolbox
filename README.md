@@ -4,7 +4,7 @@
 
 Windows 桌面端 Steam 工具箱，由 [XiaoLan9999](https://xiaolan9999.net) 开发。提供本地截图导入、艺术作品长图上传助手、静态背景裁剪、多账号好友管理、独立分组和黑名单、昵称与解除好友历史、Steam 表情及资料页留言。
 
-**[下载正式版 / Download](https://github.com/XiaoLan9999/XiaoLan-Steam-Toolbox/releases/latest)** · LOCAL PROJECT
+**[下载正式版 / Download](https://github.com/XiaoLan9999/XiaoLan-Steam-Toolbox/releases/latest)**
 
 > 本软件的“留言”指 **Steam 好友个人资料页的公开评论**，不是 Steam 私聊消息。
 
