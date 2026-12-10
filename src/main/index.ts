@@ -1,11 +1,15 @@
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { initializeProfileDirectory } from './profile-paths'
 import { copyFile, lstat, realpath, rename, unlink } from 'node:fs/promises'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, safeStorage, shell, Tray } from 'electron'
 import { BatchQueue } from './batch-queue'
 import { CommentScanQueue } from './comment-scan-queue'
 import { SecretCipher, SqliteStore } from './store'
+import { ListSync } from './list-sync'
+import { readReviewSyncLists } from './list-sync-store'
+import type { ListSyncTarget } from '../shared/list-sync'
 import { applyPendingDataImport, discardPreparedDataImport, prepareDataImport, queueDataImport, type PreparedDataImport } from './data-import'
 import { SteamService, publicErrorMessage } from './steam-service'
 import { createSteamNetworkSession } from './steam-network-session'
@@ -179,14 +183,15 @@ const quitDrain = new QuitDrain({
   onSettled: () => app.quit()
 })
 
-// Retain the existing account database if Electron uses the renamed product name.
-if ([APP_NAME_ZH, APP_NAME_EN].includes(app.getName())) {
-  const existingDataDirectory = join(app.getPath('appData'), 'steam-friend-commenter')
-  mkdirSync(existingDataDirectory, { recursive: true })
-  app.setPath('userData', existingDataDirectory)
+// Resolve the stable storage identity (or explicit isolated profile) before locking or opening data.
+let hasSingleInstanceLock = false
+try {
+  hasSingleInstanceLock = initializeProfileDirectory(app)
+} catch {
+  dialog.showErrorBox(APP_NAME_ZH,
+    '无法打开工具箱数据目录，请检查目录权限；--user-data-dir 必须指定完整的绝对目录。\n' +
+    'The data directory could not be opened. Check its permissions; --user-data-dir requires a fully qualified absolute directory.')
 }
-
-const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) app.quit()
 
 app.on('second-instance', (_event, commandLine) => {
@@ -199,6 +204,8 @@ app.on('second-instance', (_event, commandLine) => {
 })
 
 app.whenReady().then(async () => {
+  // quit() can race an already-resolving ready promise. A losing/failed instance must never open data.
+  if (!hasSingleInstanceLock || shuttingDown) return
   try {
     mkdirSync(app.getPath('userData'), { recursive: true })
     await applyPendingDataImport(app.getPath('userData'))
@@ -808,6 +815,28 @@ function createWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  const listSync = new ListSync({
+    requireOwner(accountId) {
+      if (shuttingDown || installInProgress || dataImportInProgress)
+        throw new DomainError('LIST_SYNC_BUSY', '工具箱正在退出、更新或导入数据，请稍后重试')
+      requireTaskAccount(accountId)
+      const owner = store.getAccount(accountId)?.steamId
+      if (!owner) throw new DomainError('ACCOUNT_NOT_ACTIVE', '请先选择要同步名单的账号')
+      return owner
+    },
+    exportLists: id => store.exportSyncLists(id),
+    mergeLists: (id, document) => store.mergeSyncLists(id, document),
+    // An explicitly isolated profile must never import lists from the real Windows profile.
+    readReview: owner => app.commandLine.hasSwitch('user-data-dir') ? null : readReviewSyncLists(app.getPath('appData'), owner)
+  })
+  handle('listSync:inspect', (target: ListSyncTarget) => listSync.remote('inspect', target))
+  handle('listSync:upload', (target: ListSyncTarget, revision: string | null) => listSync.remote('upload', target, revision))
+  handle('listSync:download', (target: ListSyncTarget, revision: string | null) => listSync.remote('download', target, revision))
+  handle('listSync:inspectReview', (id: string) => listSync.review(id))
+  handle('listSync:importReview', (id: string, revision: string) => {
+    if (typeof revision !== 'string') throw new DomainError('LIST_SYNC_REVIEW_CHANGED', '请先查看审阅版名单')
+    return listSync.review(id, revision)
+  })
   handle('steamCompatibility:state', () => steamCompatibility!.getState())
   handle('steamCompatibility:check', () => steamCompatibility!.check())
   handle('windowUi:state', getWindowUiState)

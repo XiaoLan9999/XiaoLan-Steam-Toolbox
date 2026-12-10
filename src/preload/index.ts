@@ -8,6 +8,7 @@ import type { LocalAppSimulationSnapshot } from '../shared/local-app-simulation'
 import type { StatusCopySnapshot } from '../shared/status-copy'
 import type { PersonaLockSnapshot } from '../shared/persona-lock'
 import type { WindowUiState } from '../shared/window-ui'
+import type { ListSyncSummary } from '../shared/list-sync'
 import type { SteamCachedAccountsSnapshot, SteamCachedAccountActionResult } from '../shared/steam-cached-accounts'
 import type { SteamAuthenticatorSnapshot } from '../shared/steam-authenticator'
 import type { SteamAuthenticatorExportResult } from '../shared/steam-authenticator'
@@ -33,6 +34,13 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> =
   ipcRenderer.invoke(channel, ...args) as Promise<IpcResult<T>>
 
 const api: SteamFriendCommenterApi = {
+  listSync: {
+    inspect: target => invoke<ListSyncSummary>('listSync:inspect', target),
+    upload: (target, revision) => invoke<ListSyncSummary>('listSync:upload', target, revision),
+    download: (target, revision) => invoke<ListSyncSummary>('listSync:download', target, revision),
+    inspectReview: accountId => invoke<ListSyncSummary>('listSync:inspectReview', accountId),
+    importReview: (accountId, revision) => invoke<ListSyncSummary>('listSync:importReview', accountId, revision)
+  },
   steamCompatibility: {
     state: () => invoke<SteamCompatibilityState>('steamCompatibility:state'),
     check: () => invoke<SteamCompatibilityState>('steamCompatibility:check')

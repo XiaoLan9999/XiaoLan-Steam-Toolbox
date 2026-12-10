@@ -2,6 +2,8 @@ import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, unl
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { exportAccountLists, mergeAccountLists } from './list-sync-store'
+import type { ListSyncDocument, ListSyncMergeResult } from '../shared/list-sync-document'
 import { validSteamCachePreference, type SteamCacheProfilePreference } from '../shared/steam-cache-preferences'
 import {
   AccountRecord,
@@ -759,6 +761,14 @@ export class SqliteStore {
     ).get(accountId, steamId) as unknown as FriendPolicyRow
     return { accountId: row.account_id, steamId: row.steam_id, blacklisted: row.blacklisted === 1,
       commentStatus: row.comment_status, commentReason: row.comment_reason, commentCheckedAt: row.comment_checked_at }
+  }
+
+  exportSyncLists(accountId: string): ListSyncDocument {
+    return this.transaction(() => exportAccountLists(this.db, accountId))
+  }
+
+  mergeSyncLists(accountId: string, doc: ListSyncDocument, preview = false): ListSyncMergeResult {
+    return this.transaction(() => mergeAccountLists(this.db, accountId, doc, preview))
   }
 
   setBlacklist(accountId: string, friendSteamIds: string[], blacklisted: boolean): void {

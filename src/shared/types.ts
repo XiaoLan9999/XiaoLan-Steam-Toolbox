@@ -7,6 +7,7 @@ import type { GameStatusApi, GameStatusSnapshot } from './game-status'
 import type { LocalAppSimulationApi, LocalAppSimulationSnapshot } from './local-app-simulation'
 import type { StatusCopyApi, StatusCopySnapshot } from './status-copy'
 import type { PersonaLockApi, PersonaLockSnapshot } from './persona-lock'
+import type { ListSyncApi } from './list-sync'
 import type { SteamCachedAccountsApi } from './steam-cached-accounts'
 import type { SteamAuthenticatorApi } from './steam-authenticator'
 import type { WindowCloseMode } from './window-lifecycle'
@@ -376,6 +377,7 @@ export type StatusCopyIpcApi = {
 }
 
 export interface SteamFriendCommenterApi {
+  listSync?: ListSyncApi
   steamCompatibility?: {
     state(): Promise<IpcResult<SteamCompatibilityState>>
     check(): Promise<IpcResult<SteamCompatibilityState>>
