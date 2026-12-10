@@ -1,0 +1,11 @@
+.toolbox-cloud { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.toolbox-cloud [role="alert"] { overflow-wrap: anywhere; color: var(--red); }
+.cloud-auth-fields { border: 0; min-width: 0; margin: 0; padding: 0; }
+.cloud-auth-fields label { display: grid; gap: 4px; margin-bottom: 10px; }
+.cloud-auth-fields input { width: 100%; min-width: 0; }
+.toolbox-cloud label.cloud-check { display: flex; align-items: center; gap: 8px; }
+.toolbox-cloud .cloud-check input { width: auto; margin: 0; }
+.cloud-session { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.cloud-session div { min-width: 0; overflow-wrap: anywhere; }
+.cloud-session small { display: block; color: var(--muted); }
+.cloud-session button { flex: none; }

@@ -26,7 +26,7 @@ function syncError(reason: keyof typeof messages): DomainError {
   return new DomainError('listSync.error.' + reason, messages[reason])
 }
 
-function listEndpoint(origin: string, ownerSteamId: string): URL {
+export function syncOrigin(origin: string): string {
   // Validate the entered authority before URL normalization (e.g. 127.1 or a path with /..).
   const authority = typeof origin === 'string' && /^https?:\/\/(\[[^\]]+\]|[^\s:/?#@\\%]+)(?::\d+)?\/?$/i.exec(origin)
   let url: URL
@@ -37,8 +37,7 @@ function listEndpoint(origin: string, ownerSteamId: string): URL {
   } catch {
     throw syncError('origin')
   }
-  if (!isListSteamId(ownerSteamId)) throw syncError('owner')
-  return new URL('/v1/lists/' + ownerSteamId, url)
+  return url.origin
 }
 
 function requestHeaders(token: string): Headers {
@@ -61,21 +60,24 @@ function statusError(status: number): Error {
   return syncError('server')
 }
 
-async function send(url: URL, options: RequestInit): Promise<Response> {
+export type SyncRequest = (url: URL, options: RequestInit) => Promise<Response>
+
+async function send(url: URL, options: RequestInit, request: SyncRequest = fetch): Promise<Response> {
   try {
-    return await fetch(url, {
-      ...options, redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(15_000)
+    return await request(url, {
+      ...options, redirect: 'error', credentials: 'omit', cache: 'no-store',
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000)
     })
   } catch {
     throw syncError(options.method === 'PUT' ? 'uncertainWrite' : 'connection')
   }
 }
 
-async function readDocument(response: Response, ownerSteamId: string): Promise<ListSnapshot> {
+export async function readSyncJson(response: Response, maxBytes = MAX_LIST_BYTES): Promise<unknown> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json' || !response.body) {
     throw syncError('contentType')
   }
-  if (Number(response.headers.get('content-length')) > MAX_LIST_BYTES) throw syncError('tooLarge')
+  if (Number(response.headers.get('content-length')) > maxBytes) throw syncError('tooLarge')
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -84,7 +86,7 @@ async function readDocument(response: Response, ownerSteamId: string): Promise<L
       const chunk = await reader.read().catch(() => { throw syncError('connection') })
       if (chunk.done) break
       total += chunk.value.byteLength
-      if (total > MAX_LIST_BYTES) throw syncError('tooLarge')
+      if (total > maxBytes) throw syncError('tooLarge')
       chunks.push(chunk.value)
     }
   } finally {
@@ -92,28 +94,39 @@ async function readDocument(response: Response, ownerSteamId: string): Promise<L
   }
   try {
     const json = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, total))
-    return parseListSnapshot(JSON.parse(json), ownerSteamId)
+    return JSON.parse(json)
   } catch {
     throw syncError('document')
   }
 }
 
-export async function readRemoteLists(connection: ListSyncConnection, ownerSteamId: string): Promise<{ etag: string; document: ListSnapshot } | null> {
-  const url = listEndpoint(connection.origin, ownerSteamId)
-  const response = await send(url, { method: 'GET', headers: requestHeaders(connection.token) })
+type SyncPath = '/v2/settings' | `/v1/lists/${string}` | `/v2/lists/${string}`
+
+function documentUrl(origin: string, path: SyncPath): URL {
+  if (path !== '/v2/settings' && !/^\/v[12]\/lists\/[0-9]{17}$/.test(path)) throw syncError('owner')
+  return new URL(path, syncOrigin(origin))
+}
+
+export async function readSyncDocument<T>(connection: ListSyncConnection, path: SyncPath,
+  parse: (value: unknown) => T, signal?: AbortSignal, request?: SyncRequest): Promise<{ etag: string; document: T } | null> {
+  const url = documentUrl(connection.origin, path)
+  const response = await send(url, { method: 'GET', headers: requestHeaders(connection.token), signal }, request)
   try {
     if (response.status === 404) return null
     if (response.status !== 200) throw statusError(response.status)
-    return { etag: revision(response), document: await readDocument(response, ownerSteamId) }
+    const etag = revision(response)
+    const raw = await readSyncJson(response)
+    try { return { etag, document: parse(raw) } } catch { throw syncError('document') }
   } finally {
     void response.body?.cancel().catch(() => undefined)
   }
 }
 
-export async function writeRemoteLists(connection: ListSyncConnection, document: ListSnapshot, expectedEtag: string | null): Promise<string> {
-  const url = listEndpoint(connection.origin, document.ownerSteamId)
+export async function writeSyncDocument<T>(connection: ListSyncConnection, path: SyncPath, document: T,
+  parse: (value: unknown) => T, expectedEtag: string | null, signal?: AbortSignal, request?: SyncRequest): Promise<string> {
+  const url = documentUrl(connection.origin, path)
   let body: string
-  try { body = JSON.stringify(parseListSnapshot(document, document.ownerSteamId)) } catch { throw syncError('document') }
+  try { body = JSON.stringify(parse(document)) } catch { throw syncError('document') }
   if (Buffer.byteLength(body) > MAX_LIST_BYTES) throw syncError('tooLarge')
   const headers = requestHeaders(connection.token)
   headers.set('Content-Type', 'application/json')
@@ -122,11 +135,22 @@ export async function writeRemoteLists(connection: ListSyncConnection, document:
     if (typeof expectedEtag !== 'string' || !revisionPattern.test(expectedEtag)) throw syncError('revision')
     headers.set('If-Match', expectedEtag)
   }
-  const response = await send(url, { method: 'PUT', headers, body })
+  const response = await send(url, { method: 'PUT', headers, body, signal }, request)
   try {
     if (response.status !== 204) throw statusError(response.status)
     return revision(response, 'uncertainWrite')
   } finally {
     void response.body?.cancel().catch(() => undefined)
   }
+}
+
+export async function readRemoteLists(connection: ListSyncConnection, ownerSteamId: string): Promise<{ etag: string; document: ListSnapshot } | null> {
+  if (!isListSteamId(ownerSteamId)) throw syncError('owner')
+  return readSyncDocument(connection, `/v1/lists/${ownerSteamId}`, raw => parseListSnapshot(raw, ownerSteamId))
+}
+
+export async function writeRemoteLists(connection: ListSyncConnection, document: ListSnapshot, expectedEtag: string | null): Promise<string> {
+  const owner = document?.ownerSteamId
+  if (!isListSteamId(owner)) throw syncError('owner')
+  return writeSyncDocument(connection, `/v1/lists/${owner}`, document, raw => parseListSnapshot(raw, owner), expectedEtag)
 }

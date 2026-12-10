@@ -39,7 +39,10 @@ export function WelcomePanel({ snapshot, onNavigate, onLogin, onSettings, connec
     <header className="toolbox-home-context">
       <span>{t(`${snapshot.accounts.length} 个已保存账号`, `${snapshot.accounts.length} saved accounts`)}</span>
       <span>{account ? t(`当前账号：${account.displayName}`, `Selected: ${account.displayName}`) : t('尚未选择账号', 'No account selected')}</span>
-      <button className="ghost" onClick={onLogin}>{t('添加账号', 'Add account')}</button>
+      <div className="welcome-account-actions">
+        <button className="ghost" onClick={onLogin}>{t('添加账号（Steam）', 'Add account (Steam)')}</button>
+        <button onClick={onSettings}>{t('工具箱账号', 'Toolbox account')}</button>
+      </div>
     </header>
     {connectionNotice}
     {batch && <section className="toolbox-home-task" aria-label={t('当前留言任务', 'Current comment task')}>

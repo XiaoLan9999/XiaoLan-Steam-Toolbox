@@ -3,6 +3,8 @@ import { dirname, isAbsolute, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { exportAccountLists, mergeAccountLists } from './list-sync-store'
+import type { CloudListPull } from './toolbox-cloud-list-edits'
+import { parseCloudSettings, type CloudSettingsDocument } from '../../services/list-sync/schema'
 import type { ListSyncDocument, ListSyncMergeResult } from '../shared/list-sync-document'
 import { validSteamCachePreference, type SteamCacheProfilePreference } from '../shared/steam-cache-preferences'
 import {
@@ -309,6 +311,21 @@ export class SqliteStore {
   setWindowCloseMode(mode: 'ask' | 'tray' | 'quit'): void {
     if (!['ask', 'tray', 'quit'].includes(mode)) throw new DomainError('INVALID_CLOSE_MODE', 'INVALID_CLOSE_MODE')
     this.setMetaInTransaction('window_close_mode', mode)
+  }
+
+  readCloudSettings(): CloudSettingsDocument {
+    return { version: 1, language: this.getLanguage(), theme: this.getTheme(),
+      energySavingEnabled: this.getEnergySavingEnabled(), windowCloseMode: this.getWindowCloseMode() }
+  }
+
+  applyCloudSettings(value: CloudSettingsDocument): void {
+    const settings = parseCloudSettings(value)
+    this.transaction(() => {
+      this.setLanguage(settings.language)
+      this.setTheme(settings.theme)
+      this.setEnergySavingEnabled(settings.energySavingEnabled)
+      this.setWindowCloseMode(settings.windowCloseMode)
+    })
   }
 
   getSteamCacheProfilePreferences(): Record<string, SteamCacheProfilePreference> {
@@ -769,6 +786,19 @@ export class SqliteStore {
 
   mergeSyncLists(accountId: string, doc: ListSyncDocument, preview = false): ListSyncMergeResult {
     return this.transaction(() => mergeAccountLists(this.db, accountId, doc, preview))
+  }
+
+  applyCloudListPull(accountId: string, plan: CloudListPull): ListSyncMergeResult {
+    return this.transaction(() => {
+      const unblock = this.db.prepare('UPDATE friend_policies SET blacklisted = 0 WHERE account_id = ? AND steam_id = ?')
+      for (const id of plan.unblock) unblock.run(accountId, id)
+      const removeMember = this.db.prepare('DELETE FROM friend_group_members WHERE account_id = ? AND group_id = ? AND friend_steam_id = ?')
+      for (const { groupId, steamId } of plan.removeMembers) removeMember.run(accountId, groupId, steamId)
+      const removeGroup = this.db.prepare(`DELETE FROM friend_groups WHERE account_id = ? AND id = ?
+        AND NOT EXISTS (SELECT 1 FROM friend_group_members WHERE account_id = ? AND group_id = ?)`)
+      for (const id of plan.removeGroups) removeGroup.run(accountId, id, accountId, id)
+      return mergeAccountLists(this.db, accountId, plan.additions, false)
+    })
   }
 
   setBlacklist(accountId: string, friendSteamIds: string[], blacklisted: boolean): void {

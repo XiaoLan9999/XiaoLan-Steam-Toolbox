@@ -8,6 +8,9 @@ import { BatchQueue } from './batch-queue'
 import { CommentScanQueue } from './comment-scan-queue'
 import { SecretCipher, SqliteStore } from './store'
 import { ListSync } from './list-sync'
+import { ToolboxCloudClient } from './toolbox-cloud-client'
+import { ToolboxCloudProfile } from './toolbox-cloud-profile'
+import { registerToolboxCloud } from './toolbox-cloud-ipc'
 import { readReviewSyncLists } from './list-sync-store'
 import type { ListSyncTarget } from '../shared/list-sync'
 import { applyPendingDataImport, discardPreparedDataImport, prepareDataImport, queueDataImport, type PreparedDataImport } from './data-import'
@@ -98,6 +101,7 @@ import {
 } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
+let cloudProfile: ToolboxCloudProfile | undefined
 let store: SqliteStore
 let steam: SteamService
 let gameStatus: GameStatusService
@@ -227,6 +231,7 @@ app.whenReady().then(async () => {
   const emit = (event: AppEvent): void => {
     if (shuttingDown) return
     if (event.type === 'authFinished') {
+      cloudProfile?.resetLists()
       gameStatus?.invalidate()
       void localAppSimulation?.invalidate('web-login').catch(() => {})
       void statusCopy?.invalidate().catch(() => {})
@@ -585,6 +590,7 @@ app.on('before-quit', (event) => {
   }
   if (authenticatorFileOperations === 0 && !exportInProgress && !screenshotImportInProgress && (!dataImportInProgress || dataImportQueued)) {
     shuttingDown = true
+    cloudProfile?.reset()
     if (!nativePresenceForQuit || quitDrain.settled) return
     event.preventDefault()
     void quitDrain.begin().catch(() => {})
@@ -735,7 +741,11 @@ function createWindow(): void {
     })
   })
   const closeController = createWindowCloseController({
-    mode: () => store.getWindowCloseMode(), save: mode => { store.setWindowCloseMode(mode); artworkWindow.webContents.send('app:event', { type: 'snapshotChanged' }) }, ensureTray,
+    mode: () => store.getWindowCloseMode(), save: mode => {
+      store.setWindowCloseMode(mode)
+      cloudProfile?.changed('settings')
+      artworkWindow.webContents.send('app:event', { type: 'snapshotChanged' })
+    }, ensureTray,
     isQuitting: () => shuttingDown || quitDrain.settled,
     hide: () => artworkWindow.hide(), quit: () => app.quit(),
     unavailable: () => { if (!shuttingDown && !artworkWindow.isDestroyed()) { artworkWindow.show(); void dialog.showMessageBox(artworkWindow, { type: 'info', message: store.getLanguage() === 'en' ? 'The background tray is unavailable; the window was kept open' : '系统托盘暂不可用，窗口已保留打开' }).catch(() => {}) } },
@@ -817,15 +827,33 @@ function createWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  const assertReady = (): void => {
+    if (shuttingDown || installInProgress || dataImportInProgress)
+      throw new DomainError('LIST_SYNC_BUSY', '工具箱正在退出、更新或导入数据，请稍后重试')
+  }
+  const requireOwner = (accountId: string): string => {
+    assertReady()
+    requireTaskAccount(accountId)
+    const owner = store.getAccount(accountId)?.steamId
+    if (!owner) throw new DomainError('ACCOUNT_NOT_ACTIVE', '请先选择要同步名单的账号')
+    return owner
+  }
+  const changed = (): void => {
+    if (!shuttingDown && mainWindow && !mainWindow.isDestroyed())
+      mainWindow.webContents.send('app:event', { type: 'snapshotChanged' } satisfies AppEvent)
+  }
+  const cloudClient = new ToolboxCloudClient({ userData: app.getPath('userData'), cipher: createSecretCipher() })
+  cloudProfile = new ToolboxCloudProfile({ client: cloudClient, store, assertReady, requireOwner, onStatusChanged: changed,
+    afterSettingsApplied: () => {
+      nativeTheme.themeSource = store.getTheme()
+      mainWindow?.setBackgroundColor(store.getTheme() === 'dark' ? '#101820' : '#f3f6f7')
+      publishWindowUiState()
+      windowEnergySaver?.refresh()
+    }
+  })
+  registerToolboxCloud(handle, cloudClient, cloudProfile)
   const listSync = new ListSync({
-    requireOwner(accountId) {
-      if (shuttingDown || installInProgress || dataImportInProgress)
-        throw new DomainError('LIST_SYNC_BUSY', '工具箱正在退出、更新或导入数据，请稍后重试')
-      requireTaskAccount(accountId)
-      const owner = store.getAccount(accountId)?.steamId
-      if (!owner) throw new DomainError('ACCOUNT_NOT_ACTIVE', '请先选择要同步名单的账号')
-      return owner
-    },
+    requireOwner,
     exportLists: id => store.exportSyncLists(id),
     mergeLists: (id, document) => store.mergeSyncLists(id, document),
     // An explicitly isolated profile must never import lists from the real Windows profile.
@@ -1193,6 +1221,7 @@ function registerIpcHandlers(): void {
     await artworkBrowser?.close()
     const previousId = store.getActiveAccountId()
     if (previousId && previousId !== accountId) {
+      cloudProfile?.resetLists()
       invalidateConfirmationView()
       await personaLock?.shutdown()
       await shutdownNativePersonaSessions()
@@ -1216,11 +1245,12 @@ function registerIpcHandlers(): void {
     if (artworkBrowser?.getState().accountId === accountId) await artworkBrowser.close()
     commentScans.pauseForAccount(accountId)
     await statusCopy?.forgetAccount(accountId)
+    if (store.getActiveAccountId() === accountId) cloudProfile?.resetLists()
     steam.removeAccount(accountId)
   }))
-  handle('auth:startQr', () => steam.startQrLogin())
-  handle('auth:startCredentials', (accountName: string, password: string) =>
-    steam.startCredentialsLogin(accountName, password)
+  handle('auth:startQr', (expectedSteamId?: string) => steam.startQrLogin(expectedSteamId))
+  handle('auth:startCredentials', (accountName: string, password: string, expectedSteamId?: string) =>
+    steam.startCredentialsLogin(accountName, password, expectedSteamId)
   )
   handle('auth:submitGuard', (loginId: string, code: string) =>
     steam.submitSteamGuard(loginId, code)
@@ -1230,6 +1260,7 @@ function registerIpcHandlers(): void {
   handle('emoticons:sync', (accountId: string) => steam.syncEmoticons(accountId))
   handle('friends:blacklist', (accountId: string, friendSteamIds: string[], blacklisted: boolean) => {
     store.setBlacklist(accountId, friendSteamIds, blacklisted)
+    cloudProfile?.changed('lists', accountId, blacklisted ? friendSteamIds : undefined)
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('commentScan:start', (input: CommentScanStartInput) => commentScans.start(input))
@@ -1272,22 +1303,26 @@ function registerIpcHandlers(): void {
   })
   handle('settings:language', (language: 'zh-CN' | 'en') => {
     store.setLanguage(language)
+    cloudProfile?.changed('settings')
     publishWindowUiState()
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('settings:theme', (theme: 'light' | 'dark') => {
     store.setTheme(theme)
+    cloudProfile?.changed('settings')
     nativeTheme.themeSource = theme
     mainWindow?.setBackgroundColor(theme === 'dark' ? '#101820' : '#f3f6f7')
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('settings:energySaving', (enabled: boolean) => {
     store.setEnergySavingEnabled(enabled)
+    cloudProfile?.changed('settings')
     windowEnergySaver?.refresh()
     if (!shuttingDown && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled, active: energySavingActive } satisfies AppEvent)
   })
   handle('settings:windowClose', (mode: WindowCloseMode) => {
     store.setWindowCloseMode(mode)
+    cloudProfile?.changed('settings')
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('storage:import', async () => {
@@ -1322,6 +1357,7 @@ function registerIpcHandlers(): void {
       }
       await queueDataImport(prepared, app.getPath('userData'))
       dataImportQueued = true
+      cloudProfile?.reset()
       try {
         app.relaunch({ execPath: restartPath })
         setTimeout(() => app.quit(), 600)
@@ -1374,20 +1410,24 @@ function registerIpcHandlers(): void {
       }
     }
   })
-  handle('groups:create', (accountId: string, name: string, color: string) =>
-    store.createGroup(accountId, name, color)
-  )
-  handle('groups:rename', (accountId: string, groupId: string, name: string) =>
-    store.renameGroup(accountId, groupId, name)
-  )
-  handle('groups:delete', (accountId: string, groupId: string) =>
+  handle('groups:create', (accountId: string, name: string, color: string) => {
+    const group = store.createGroup(accountId, name, color)
+    cloudProfile?.changed('lists', accountId)
+    return group
+  })
+  handle('groups:rename', (accountId: string, groupId: string, name: string) => {
+    const group = store.renameGroup(accountId, groupId, name)
+    cloudProfile?.changed('lists', accountId)
+    return group
+  })
+  handle('groups:delete', (accountId: string, groupId: string) => {
     store.deleteGroup(accountId, groupId)
-  )
-  handle(
-    'groups:setFriends',
-    (accountId: string, friendSteamIds: string[], groupIds: string[]) =>
-      store.setFriendGroups(accountId, friendSteamIds, groupIds)
-  )
+    cloudProfile?.changed('lists', accountId)
+  })
+  handle('groups:setFriends', (accountId: string, friendSteamIds: string[], groupIds: string[]) => {
+    store.setFriendGroups(accountId, friendSteamIds, groupIds)
+    cloudProfile?.changed('lists', accountId)
+  })
   handle('settings:update', (accountId: string, draft: string, delayMs: number) =>
     store.updateSettings(accountId, draft, delayMs)
   )

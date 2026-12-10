@@ -129,6 +129,7 @@ export default function App(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('home')
   const [selectedFriends, setSelectedFriends] = useState<Set<string>>(new Set())
   const [loginOpen, setLoginOpen] = useState(false)
+  const [loginTarget, setLoginTarget] = useState<Pick<AccountView, 'steamId' | 'displayName'> | undefined>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [fatalError, setFatalError] = useState<string | null>(null)
@@ -293,6 +294,11 @@ export default function App(): React.JSX.Element {
     await runAction(t('正在切换账号', 'Switching accounts'), async () => unwrap(await window.steamCommenter.activateAccount(account.id)))
   }
 
+  const signInAgain = (account: AccountView): void => {
+    setLoginTarget({ steamId: account.steamId, displayName: account.displayName })
+    setLoginOpen(true)
+  }
+
   const removeAccount = async (account: AccountView): Promise<void> => {
     if (!window.confirm(t(`确定忘记账号“${account.displayName}”吗？本地分组、黑名单、好友历史、检查任务、缓存、发送记录和复制状态配置会一并删除`,
       `Forget "${account.displayName}"? Its local groups, blacklist, friend history, checks, cache, delivery history and status-copy settings will also be deleted`))) {
@@ -414,7 +420,7 @@ export default function App(): React.JSX.Element {
         {tab === 'home' ? <WelcomePanel snapshot={snapshot} onNavigate={setTab} onLogin={() => setLoginOpen(true)} onSettings={() => setSettingsOpen(true)}
           connectionNotice={activeAccount && <SessionRecoveryNotice account={activeAccount} busy={Boolean(busy)}
             onRetry={() => void runAction(t('正在重新连接保存的账号', 'Reconnecting the saved account'), async () => unwrap(await window.steamCommenter.refreshAccountStatus(activeAccount.id)))}
-            onSignIn={() => setLoginOpen(true)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
+            onSignIn={() => signInAgain(activeAccount)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
           <>
             <header className="topbar tools-topbar">
               <h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
@@ -475,7 +481,7 @@ export default function App(): React.JSX.Element {
             <section className="content">
               <SessionRecoveryNotice account={activeAccount} busy={Boolean(busy)}
                 onRetry={() => void runAction(t('正在重新连接保存的账号', 'Reconnecting the saved account'), async () => unwrap(await window.steamCommenter.refreshAccountStatus(activeAccount.id)))}
-                onSignIn={() => setLoginOpen(true)} />
+                onSignIn={() => signInAgain(activeAccount)} />
               {tab === 'friends' && (
                 <FriendsPanel
                   snapshot={snapshot}
@@ -528,7 +534,7 @@ export default function App(): React.JSX.Element {
           </div>
         ))}
       </div>
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} onSuccess={refresh} />
+      <LoginModal open={loginOpen} target={loginTarget} onClose={() => { setLoginOpen(false); setLoginTarget(undefined) }} onSuccess={refresh} />
       {settingsOpen && <SettingsModal snapshot={snapshot} onClose={() => setSettingsOpen(false)} runAction={runAction} />}
     </div></I18nProvider>
   )

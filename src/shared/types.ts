@@ -8,6 +8,7 @@ import type { LocalAppSimulationApi, LocalAppSimulationSnapshot } from './local-
 import type { StatusCopyApi, StatusCopySnapshot } from './status-copy'
 import type { PersonaLockApi, PersonaLockSnapshot } from './persona-lock'
 import type { ListSyncApi } from './list-sync'
+import type { ToolboxCloudApi } from './toolbox-cloud'
 import type { SteamCachedAccountsApi } from './steam-cached-accounts'
 import type { SteamAuthenticatorApi } from './steam-authenticator'
 import type { WindowCloseMode } from './window-lifecycle'
@@ -377,6 +378,7 @@ export type StatusCopyIpcApi = {
 }
 
 export interface SteamFriendCommenterApi {
+  cloud?: ToolboxCloudApi
   listSync?: ListSyncApi
   steamCompatibility?: {
     state(): Promise<IpcResult<SteamCompatibilityState>>
@@ -425,8 +427,8 @@ export interface SteamFriendCommenterApi {
   activateAccount(accountId: string): Promise<IpcResult<AppSnapshot>>
   refreshAccountStatus(accountId: string): Promise<IpcResult<AccountView>>
   removeAccount(accountId: string): Promise<IpcResult<void>>
-  startQrLogin(): Promise<IpcResult<AuthStartResult>>
-  startCredentialsLogin(accountName: string, password: string): Promise<IpcResult<AuthStartResult>>
+  startQrLogin(expectedSteamId?: string): Promise<IpcResult<AuthStartResult>>
+  startCredentialsLogin(accountName: string, password: string, expectedSteamId?: string): Promise<IpcResult<AuthStartResult>>
   submitSteamGuard(loginId: string, code: string): Promise<IpcResult<void>>
   cancelLogin(loginId: string): Promise<IpcResult<void>>
   syncFriends(accountId: string): Promise<IpcResult<number>>

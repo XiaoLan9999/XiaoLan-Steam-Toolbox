@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AppSnapshot } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { unwrap } from '../ui'
@@ -6,6 +6,7 @@ import { applyTheme, normalizeTheme, type Theme } from '../theme'
 import { UpdatePanel } from './UpdatePanel'
 import { SteamCompatibilityPanel } from './SteamCompatibilityPanel'
 import { ListSyncPanel } from './ListSyncPanel'
+import { ToolboxCloudPanel } from './ToolboxCloudPanel'
 import type { RunAction } from './types'
 import type { WindowCloseMode } from '../../../shared/window-lifecycle'
 
@@ -28,9 +29,14 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
   const diagnosticBusy = useRef(false)
   const transfer = useRef(false)
   const [listTransfer, setListTransfer] = useState(false)
+  const [cloudTransfer, setCloudTransfer] = useState(false)
   const dataBusy = operation !== null || importBackup !== ''
-  const busy = dataBusy || listTransfer
+  const busy = dataBusy || listTransfer || cloudTransfer
   const account = snapshot.accounts.find(candidate => candidate.id === snapshot.activeAccountId)
+  // A cloud download can update these controls while the modal stays open.
+  useEffect(() => setTheme(normalizeTheme(snapshot.theme)), [snapshot.theme])
+  useEffect(() => setEnergySaving(snapshot.energySavingEnabled !== false), [snapshot.energySavingEnabled])
+  useEffect(() => setCloseMode(snapshot.windowCloseMode ?? 'ask'), [snapshot.windowCloseMode])
   const exportData = async (): Promise<void> => {
     if (busy || transfer.current) return
     transfer.current = true
@@ -94,6 +100,9 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
     <section className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-heading" onMouseDown={event => event.stopPropagation()}>
       <button className="modal-close" disabled={busy} onClick={onClose} aria-label={t('关闭', 'Close')}>×</button>
       <h2 id="settings-heading">{t('设置', 'Settings')}</h2>
+      {typeof window !== 'undefined' && window.steamCommenter?.cloud &&
+        <ToolboxCloudPanel api={window.steamCommenter.cloud} account={account} runAction={runAction}
+          disabled={dataBusy || listTransfer} onBusy={setCloudTransfer} />}
       <div className="settings-appearance-grid">
         <label className="settings-language">
           {t('界面语言', 'Interface language')}
@@ -124,8 +133,10 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
         'Steam, games and the main interface stay open; caches are not forcibly cleared. Actual memory savings depend on the tools and images in use')}</small>
       <fieldset className="settings-update-controls" disabled={busy}><UpdatePanel state={snapshot.updater} preferences={snapshot.updatePreferences} runAction={runAction} /></fieldset>
       <fieldset className="settings-update-controls" disabled={busy}><SteamCompatibilityPanel state={snapshot.steamCompatibility} runAction={runAction} /></fieldset>
-      <ListSyncPanel key={`${account?.id}:${account?.steamId}`} account={account} disabled={dataBusy}
-        runAction={runAction} onBusy={setListTransfer} />
+      <details><summary>{t('旧审阅版名单恢复与密钥同步', 'Earlier review lists and access-key sync')}</summary>
+        <ListSyncPanel key={`${account?.id}:${account?.steamId}`} account={account} disabled={dataBusy || cloudTransfer}
+          runAction={runAction} onBusy={setListTransfer} />
+      </details>
       <h3>{t('数据备份与迁移', 'Backup and migration')}</h3>
       <p>{t('导出为完整的 SQLite 数据备份，包含账号资料、分组、黑名单、好友历史、检查任务、草稿和发送记录，不导出密码或自动登录令牌',
         'Exports a complete SQLite backup of accounts, groups, blacklists, friend history, checks, drafts and deliveries, without passwords or login tokens')}</p>

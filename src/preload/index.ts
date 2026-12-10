@@ -9,6 +9,7 @@ import type { StatusCopySnapshot } from '../shared/status-copy'
 import type { PersonaLockSnapshot } from '../shared/persona-lock'
 import type { WindowUiState } from '../shared/window-ui'
 import type { ListSyncSummary } from '../shared/list-sync'
+import type { CloudAccountState, CloudPreview, CloudProfileStatus } from '../shared/toolbox-cloud'
 import type { SteamCachedAccountsSnapshot, SteamCachedAccountActionResult } from '../shared/steam-cached-accounts'
 import type { SteamAuthenticatorSnapshot } from '../shared/steam-authenticator'
 import type { SteamAuthenticatorExportResult } from '../shared/steam-authenticator'
@@ -34,6 +35,16 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> =
   ipcRenderer.invoke(channel, ...args) as Promise<IpcResult<T>>
 
 const api: SteamFriendCommenterApi = {
+  cloud: {
+    state: () => invoke<CloudAccountState>('cloud:state'),
+    authenticate: (mode, input) => invoke<CloudAccountState>('cloud:authenticate', mode, input),
+    logout: id => invoke<CloudAccountState>('cloud:logout', id),
+    inspect: target => invoke<CloudPreview>('cloud:inspect', target),
+    upload: (target, revision) => invoke<CloudPreview>('cloud:upload', target, revision),
+    download: (target, revision) => invoke<CloudPreview>('cloud:download', target, revision),
+    auto: (target, enabled, revision) => invoke<CloudPreview>('cloud:auto', target, enabled, revision),
+    status: target => invoke<CloudProfileStatus>('cloud:status', target)
+  },
   listSync: {
     inspect: target => invoke<ListSyncSummary>('listSync:inspect', target),
     upload: (target, revision) => invoke<ListSyncSummary>('listSync:upload', target, revision),
@@ -161,9 +172,9 @@ const api: SteamFriendCommenterApi = {
   activateAccount: (accountId) => invoke<AppSnapshot>('account:activate', accountId),
   refreshAccountStatus: (accountId) => invoke<AccountView>('account:refreshStatus', accountId),
   removeAccount: (accountId) => invoke<void>('account:remove', accountId),
-  startQrLogin: () => invoke<AuthStartResult>('auth:startQr'),
-  startCredentialsLogin: (accountName, password) =>
-    invoke<AuthStartResult>('auth:startCredentials', accountName, password),
+  startQrLogin: expectedSteamId => invoke<AuthStartResult>('auth:startQr', expectedSteamId),
+  startCredentialsLogin: (accountName, password, expectedSteamId) =>
+    invoke<AuthStartResult>('auth:startCredentials', accountName, password, expectedSteamId),
   submitSteamGuard: (loginId, code) => invoke<void>('auth:submitGuard', loginId, code),
   cancelLogin: (loginId) => invoke<void>('auth:cancel', loginId),
   syncFriends: (accountId) => invoke<number>('friends:sync', accountId),

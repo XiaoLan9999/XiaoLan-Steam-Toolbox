@@ -13,7 +13,7 @@ function applied(result: ListSyncMergeResult, revision: string): ListSyncSummary
   return { revision, blacklist: result.addedBlacklist, groups: result.addedGroups, members: result.addedMemberships, skipped: result.missingFriends }
 }
 
-function mergeForUpload(remote: ListSyncDocument | undefined, local: ListSyncDocument): ListSyncDocument {
+export function mergeForUpload(remote: ListSyncDocument | undefined, local: ListSyncDocument): ListSyncDocument {
   if (!remote) return local
   const groups = new Map(remote.groups.map(group => [listGroupKey(group.name), { ...group, members: new Set(group.members) }]))
   for (const group of local.groups) {

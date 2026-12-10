@@ -54,6 +54,7 @@ it('preserves a concurrent edit across a service restart and isolates accounts',
     })
   } finally {
     unlinkSync(join(directory, 'lists.sqlite'))
+    unlinkSync(join(directory, 'accounts.sqlite'))
     rmdirSync(directory)
   }
 })
