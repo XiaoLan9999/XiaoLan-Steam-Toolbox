@@ -1,6 +1,7 @@
 export const MAX_LIST_BYTES = 1024 * 1024
 export const MAX_GROUPS = 250
 export const MAX_LIST_IDS = 10_000
+export const MAX_STEAM_LINKS = 64
 
 export interface ListSnapshot {
   version: 1
@@ -37,6 +38,25 @@ function record(value: unknown, keys: readonly string[]): Record<string, unknown
 
 export function isListSteamId(value: unknown): value is string {
   return typeof value === 'string' && value.length === 17 && /^[0-9]{17}$/.test(value)
+}
+
+export interface SteamLinksDocument {
+  links: { steamId: string; linkedAt: string }[]
+}
+
+export function parseSteamLinks(value: unknown): SteamLinksDocument {
+  const { links } = record(value, ['links'])
+  if (!Array.isArray(links) || links.length > MAX_STEAM_LINKS) invalid()
+  const seen = new Set<string>()
+  const entries = links.map(item => {
+    const { steamId, linkedAt } = record(item, ['steamId', 'linkedAt'])
+    if (!isListSteamId(steamId) || seen.has(steamId)) invalid()
+    if (typeof linkedAt !== 'string' || linkedAt.length !== 24 || !Number.isFinite(Date.parse(linkedAt))
+      || new Date(linkedAt).toISOString() !== linkedAt) invalid()
+    seen.add(steamId)
+    return { steamId, linkedAt }
+  })
+  return { links: entries }
 }
 
 // Group uniqueness follows SQLite's built-in NOCASE collation.

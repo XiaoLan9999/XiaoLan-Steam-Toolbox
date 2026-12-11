@@ -88,14 +88,31 @@ export function createListServer({ stateDirectory, token, registration = 'open' 
       let resource
       if (isAccount) {
         accounts.principal(bearer)
+        const link = /^\/v2\/steam-links(?:\/([0-9]{17}))?$/.exec(req.url)
+        if (link) {
+          const steamId = link[1]
+          if (steamId ? req.method !== 'PUT' && req.method !== 'DELETE' : req.method !== 'GET') {
+            res.setHeader('Allow', steamId ? 'PUT, DELETE' : 'GET')
+            throw new RequestError(405)
+          }
+          if (Number(req.headers['content-length'] ?? 0) !== 0 || req.headers['transfer-encoding'] || req.headers['content-encoding'])
+            throw new RequestError(400)
+          const result = steamId ? accounts.setSteamLink(bearer, steamId, req.method === 'PUT') : accounts.steamLinks(bearer)
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify(result))
+          return
+        }
         resource = req.url === '/v2/settings' ? 'settings' : /^\/v2\/lists\/([0-9]{17})$/.exec(req.url)?.[1]
       } else {
         if (!tokenHash || !bearer || !timingSafeEqual(hash(bearer), tokenHash)) throw new RequestError(401)
         resource = /^\/v1\/lists\/([0-9]{17})$/.exec(req.url)?.[1]
       }
       if (!resource) throw new RequestError(404)
+      const linkHeader = req.headers['x-toolbox-require-link']
+      const requireLink = isAccount && resource !== 'settings' && linkHeader !== undefined
+      if (requireLink && linkHeader !== '1') throw new RequestError(400)
       if (req.method === 'GET') {
-        const row = isAccount ? accounts.read(bearer, resource) : select.get(resource)
+        const row = isAccount ? accounts.read(bearer, resource, requireLink) : select.get(resource)
         if (!row) throw new RequestError(404)
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ETag: row.etag })
         res.end(row.body)
@@ -117,7 +134,7 @@ export function createListServer({ stateDirectory, token, registration = 'open' 
         settings ? parseCloudSettings : value => parseListSnapshot(value, resource)))
       const etag = '"' + hash(body).toString('hex') + '"'
       // One conditional SQLite statement covers comparison and commit, including racing connections.
-      const changes = isAccount ? accounts.write(bearer, resource, body, etag, expected ?? null)
+      const changes = isAccount ? accounts.write(bearer, resource, body, etag, expected ?? null, requireLink)
         : (absent === '*' ? insert.run(body, etag, resource) : update.run(body, etag, resource, expected)).changes
       if (changes === 0) throw new RequestError(412)
       res.writeHead(204, { ETag: etag })

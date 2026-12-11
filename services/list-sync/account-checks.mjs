@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
+import { request as startRequest } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { openAccountStore } from './accounts.mjs'
 import { createListServer } from './server.mjs'
+import { MAX_STEAM_LINKS, parseSteamLinks } from './schema.ts'
 
 const legacyKey = 'private-test-service-key'.repeat(2)
 const steamId = '90000000000000005'
@@ -46,7 +48,7 @@ async function fixture(t) {
       return result.token
     }
     const put = (path, token, doc, etag) => request(path, 'PUT', token, doc, etag ? { 'If-Match': etag } : { 'If-None-Match': '*' })
-    return { request, put, register, auth, close: () => new Promise(resolve => server.close(resolve)) }
+    return { base, server, request, put, register, auth, close: () => new Promise(resolve => server.close(resolve)) }
   }
   return { open, directory }
 }
@@ -84,6 +86,115 @@ test('registered users isolate settings and the same SteamID from each other and
   for (const secret of [password, a, b]) assert.equal(persisted.includes(Buffer.from(secret)), false)
   const restored = await open()
   assert.deepEqual(await (await restored.request('/v2/settings', 'GET', a)).json(), defaults)
+})
+
+const linksPath = '/v2/steam-links'
+const linkPath = linksPath + '/' + steamId
+const linkedOnly = { 'X-Toolbox-Require-Link': '1' }
+
+test('Steam links survive upgrade and restart, are private to a toolbox user and never claim prior lists', async t => {
+  const { open, directory } = await fixture(t)
+  const old = await open()
+  const a = await old.register('owner-a')
+  const b = await old.register('owner-b')
+  assert.equal((await old.put(listPath, a, list)).status, 204)
+  await old.close()
+  // Recreate the preceding v2 schema, which had documents and sessions but no links table.
+  const db = new DatabaseSync(join(directory, 'accounts.sqlite'))
+  db.exec('DROP TABLE steam_links')
+  db.close()
+
+  const client = await open()
+  assert.deepEqual(await (await client.request(linksPath, 'GET', a)).json(), { links: [] })
+  assert.equal((await client.request(listPath, 'GET', a, undefined, linkedOnly)).status, 403)
+  const bound = await client.request(linkPath, 'PUT', a)
+  assert.equal(bound.status, 200)
+  const document = parseSteamLinks(await bound.json())
+  assert.equal(document.links.length, 1)
+  assert.equal(document.links[0].steamId, steamId)
+  assert.deepEqual(await (await client.request(linkPath, 'PUT', a)).json(), document)
+  assert.deepEqual(await (await client.request(listPath, 'GET', a, undefined, linkedOnly)).json(), list)
+  assert.deepEqual(await (await client.request(linksPath, 'GET', b)).json(), { links: [] })
+  assert.equal((await client.request(listPath, 'GET', b, undefined, linkedOnly)).status, 403)
+  assert.equal((await client.request(linkPath, 'PUT', b)).status, 200)
+  assert.equal((await client.request(listPath, 'GET', b, undefined, linkedOnly)).status, 404)
+  assert.deepEqual(await (await client.request(linkPath, 'DELETE', b)).json(), { links: [] })
+  await client.close()
+
+  const second = await open()
+  const next = await (await second.auth('login', 'owner-a')).json()
+  assert.deepEqual(await (await second.request(linksPath, 'GET', next.token)).json(), document)
+  assert.deepEqual(await (await second.request(linkPath, 'DELETE', a)).json(), { links: [] })
+  assert.deepEqual(await (await second.request(linkPath, 'DELETE', next.token)).json(), { links: [] })
+  assert.equal((await second.request(listPath, 'GET', next.token, undefined, linkedOnly)).status, 403)
+  assert.deepEqual(await (await second.request(listPath, 'GET', next.token)).json(), list)
+})
+
+test('Steam link requests require an active account session, an exact route and an empty body', async t => {
+  const { open } = await fixture(t)
+  const client = await open()
+  const token = await client.register('link-test')
+  for (const invalid of [undefined, legacyKey]) {
+    assert.equal((await client.request(linksPath, 'GET', invalid)).status, 401)
+    assert.equal((await client.request(linkPath, 'PUT', invalid)).status, 401)
+  }
+  for (const path of [linkPath + '0', linkPath.slice(0, -1), linkPath + '?user=b', linksPath + '/invalid'])
+    assert.equal((await client.request(path, 'PUT', token)).status, 404)
+  assert.equal((await client.request(linksPath, 'PUT', token)).status, 405)
+  assert.equal((await client.request(linkPath, 'GET', token)).status, 405)
+  assert.equal((await client.request(linkPath, 'PUT', token, { userId: 1 })).status, 400)
+  assert.equal((await client.request(linkPath, 'DELETE', token, '{}')).status, 400)
+  assert.equal((await client.request(listPath, 'GET', token, undefined, { 'X-Toolbox-Require-Link': '0' })).status, 400)
+  assert.deepEqual(await (await client.request(linksPath, 'GET', token)).json(), { links: [] })
+  assert.equal((await client.request('/v2/auth/logout', 'POST', token)).status, 204)
+  assert.equal((await client.request(linkPath, 'PUT', token)).status, 401)
+})
+
+test('a slow list upload checks the binding at commit time even when a second device unlinks', async t => {
+  const { open } = await fixture(t)
+  const first = await open()
+  const second = await open()
+  const token = await first.register('shared-device')
+  await first.request(linkPath, 'PUT', token)
+  const body = JSON.stringify(list)
+  const request = startRequest(first.base + listPath, { method: 'PUT', headers: {
+    ...linkedOnly, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body), 'If-None-Match': '*'
+  } })
+  const started = once(first.server, 'request')
+  const response = once(request, 'response')
+  request.write(body.slice(0, 1))
+  await started
+  assert.equal((await second.request(linkPath, 'DELETE', token)).status, 200)
+  request.end(body.slice(1))
+  const [result] = await response
+  result.resume()
+  assert.equal(result.statusCode, 403)
+  assert.equal((await first.request(listPath, 'GET', token)).status, 404)
+  await second.request(linkPath, 'PUT', token)
+  assert.equal((await first.request(listPath, 'PUT', token, list, { ...linkedOnly, 'If-None-Match': '*' })).status, 204)
+})
+
+test('two devices cannot exceed the link quota and repeating a link at capacity succeeds', async t => {
+  const { open } = await fixture(t)
+  const first = await open()
+  const second = await open()
+  const token = await first.register('quota-user')
+  const path = id => linksPath + '/' + (BigInt(steamId) + BigInt(id))
+  for (let id = 0; id < MAX_STEAM_LINKS - 1; id++) {
+    const response = await first.request(path(id), 'PUT', token)
+    assert.equal(response.status, 200)
+    await response.arrayBuffer()
+  }
+  const results = await Promise.all([first.request(path(MAX_STEAM_LINKS), 'PUT', token),
+    second.request(path(MAX_STEAM_LINKS + 1), 'PUT', token)])
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 429])
+  const saved = await (await first.request(linkPath, 'PUT', token)).json()
+  assert.equal(saved.links.length, MAX_STEAM_LINKS)
+  assert.deepEqual(await (await second.request(linksPath, 'GET', token)).json(), saved)
+  const one = saved.links[0]
+  for (const invalid of [{ links: [one, one] }, { links: [{ ...one, linkedAt: 'bad' }] }, { links: [{ ...one, userId: 1 }] },
+    { links: [{ ...one, steamId: 'invalid' }] }, { links: [], extra: 'unknown' }]) assert.throws(() => parseSteamLinks(invalid))
 })
 
 test('canonical registration, salting, per-device logout, session expiry and closed registration', async t => {

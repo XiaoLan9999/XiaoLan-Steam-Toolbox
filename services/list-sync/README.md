@@ -4,6 +4,8 @@
 
 注册时选择 3 到 32 个字符的用户名，以字母或数字开头，可使用中英文、数字、点、下划线和短横线。字母大小写等同，全角兼容字符会归一化。工具箱密码为 12 到 128 个字符。请为工具箱选择独立密码。此版支持用户名和密码登录，尚无邮件找回流程。
 
+在工具箱中完成 Steam 登录后，可以将该 Steam 账号绑定到个人工具箱账号。桌面端核对当前 Steam 社区会话，服务端在当前用户的私有空间中记录 SteamID 和绑定时间。绑定用于选择同步的账号，不能作为身份凭据、密码找回凭据或 Steam 社区操作授权。每位用户最多关联 64 个 Steam 账号。解绑保留已有云端名单，重新绑定后可继续同步。
+
 升级现有部署时保留原卷和 `.env`。已有共享名单继续保存在 `lists.sqlite`，其密钥仅适用于旧版接口。持有此密钥的设备可以读写全部**旧版**名单。账号、密码校验值、会话摘要和新数据保存在同卷独立的 `accounts.sqlite`。注册不会认领或迁移旧库中的数据。要带入此前的名单，可在自己的设备上将旧库名单合并到本机，再通过自己的工具箱账号上传。SQLite 数据及备份中有可读的名单和设置，存放在管理员控制的私有目录内。
 
 ## Docker 部署
@@ -70,5 +72,9 @@ docker compose -p lists-restored up -d
 新客户端使用 `POST /v2/auth/register`、`POST /v2/auth/login` 提交 JSON 对象 `{username,password}`，成功返回 `{username,token,expiresAt}`。注册返回 201，登录返回 200。后续请求携带 `Authorization: Bearer <本次登录的令牌>`。服务使用独立随机盐和异步 scrypt（N=131072、r=8、p=1）验证密码，256 位随机会话令牌在库中仅保存摘要，30 天到期。每个账号最多保留 16 个会话，`POST /v2/auth/logout` 撤销发起请求的会话。参数依据见 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)。
 
 使用 `GET/PUT /v2/settings` 存取设置，`GET/PUT /v2/lists/{SteamID}` 存取该账号下对应 SteamID 的名单。首次 GET 返回 404，首次写入携带 `If-None-Match: *`，更新携带最近的 `If-Match`。PUT 成功返回 204 和新 ETag。凭据无效返回 401，注册关闭返回 403，用户名已占用返回 409，写入冲突返回 412，频率、并发或配额超限返回 429。每个工具箱账号最多保存 64 份 Steam 名单。
+
+`GET /v2/steam-links` 返回当前工具箱用户关联的 Steam 账号。使用 `PUT /v2/steam-links/{SteamID}` 绑定，使用 `DELETE /v2/steam-links/{SteamID}` 解绑。三种请求都携带用户会话且请求体为空，成功返回 200 和 `{links: [{steamId, linkedAt}]}`，时间为 UTC ISO 字符串。重复绑定保留首次绑定时间。反向代理需放行上述方法并转发 `X-Toolbox-Require-Link` 请求头。
+
+新版客户端访问 `/v2/lists/{SteamID}` 时发送 `X-Toolbox-Require-Link: 1`。服务端在读写事务中核对绑定状态，未绑定或已解绑返回 403。兼容旧版客户端时，省略该请求头仍可读写当前工具箱用户自己的名单。升级时已有名单不会自动绑定。
 
 工具箱请求 `/v1/lists/{账号SteamID}`，在请求头中携带 `Authorization: Bearer <同步密钥>`。`GET` 返回名单和强 ETag，首次使用返回 404。`PUT` 以 JSON 发送文档，首次写入需要 `If-None-Match: *`，更新需要上次读取的 `If-Match`。写入成功返回 204 和新的 ETag。版本冲突返回 412，缺少前置条件返回 428。单个请求上限 1 MiB，每个账号最多 250 个分组，黑名单与全部分组成员共计最多 10,000 项。

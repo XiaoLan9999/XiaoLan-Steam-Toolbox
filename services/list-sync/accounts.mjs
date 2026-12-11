@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
+import { MAX_STEAM_LINKS, parseSteamLinks } from './schema.ts'
 
 const derive = promisify(scrypt)
 const hour = 60 * 60 * 1000
@@ -60,6 +61,12 @@ export function openAccountStore(directory, registration) {
       user_id INTEGER NOT NULL REFERENCES toolbox_users(id), resource TEXT NOT NULL, etag TEXT NOT NULL, body TEXT NOT NULL,
       PRIMARY KEY(user_id,resource)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS steam_links (
+      user_id INTEGER NOT NULL REFERENCES toolbox_users(id) ON DELETE CASCADE,
+      steam_id TEXT NOT NULL CHECK(length(steam_id) = 17 AND steam_id NOT GLOB '*[^0-9]*'),
+      linked_at TEXT NOT NULL,
+      PRIMARY KEY(user_id,steam_id)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS auth_budgets (
       scope BLOB PRIMARY KEY, used INTEGER NOT NULL, expires INTEGER NOT NULL
     ) STRICT;
@@ -70,6 +77,10 @@ export function openAccountStore(directory, registration) {
   const prune = db.prepare('DELETE FROM auth_budgets WHERE expires <= ?')
   const find = db.prepare('SELECT id,scheme,salt,verifier FROM toolbox_users WHERE username = ?')
   const current = db.prepare('SELECT user_id FROM sessions WHERE digest = ? AND expires > ?')
+  const links = db.prepare('SELECT steam_id AS steamId, linked_at AS linkedAt FROM steam_links WHERE user_id = ? ORDER BY linked_at DESC, steam_id')
+  const link = db.prepare('INSERT INTO steam_links(user_id,steam_id,linked_at) VALUES(?,?,?) ON CONFLICT(user_id,steam_id) DO NOTHING')
+  const unlink = db.prepare('DELETE FROM steam_links WHERE user_id = ? AND steam_id = ?')
+  const linkedProfile = db.prepare('SELECT 1 FROM steam_links WHERE user_id = ? AND steam_id = ?')
   let hashing = 0
 
   function principal(token) {
@@ -77,6 +88,18 @@ export function openAccountStore(directory, registration) {
     const row = current.get(digest(token), Date.now())
     if (!row) throw new RequestError(401)
     return row.user_id
+  }
+
+  function readLinks(user) {
+    const rows = links.all(user)
+    if (rows.length > MAX_STEAM_LINKS) throw new RequestError(429)
+    return parseSteamLinks({ links: rows })
+  }
+
+  function documentOwner(token, resource, requireLink) {
+    const user = principal(token)
+    if (requireLink && !linkedProfile.get(user, resource)) throw new RequestError(403)
+    return user
   }
 
   function reserve(kind, username, peer) {
@@ -134,13 +157,27 @@ export function openAccountStore(directory, registration) {
       principal(token)
       db.prepare('DELETE FROM sessions WHERE digest = ?').run(digest(token))
     },
-    read(token, resource) {
-      return db.prepare('SELECT body,etag FROM user_documents WHERE user_id = ? AND resource = ?').get(principal(token), resource)
+    // Links organize one user's profiles. They confer no authentication or access to another user's documents.
+    steamLinks(token) {
+      return readLinks(principal(token))
     },
-    write(token, resource, body, etag, previous) {
+    setSteamLink(token, steamId, linked) {
+      return transaction(db, () => {
+        const user = principal(token)
+        if (linked) link.run(user, steamId, new Date().toISOString())
+        else unlink.run(user, steamId)
+        return readLinks(user)
+      })
+    },
+    read(token, resource, requireLink = false) {
+      const read = () => db.prepare('SELECT body,etag FROM user_documents WHERE user_id = ? AND resource = ?')
+        .get(documentOwner(token, resource, requireLink), resource)
+      return requireLink ? transaction(db, read) : read()
+    },
+    write(token, resource, body, etag, previous, requireLink = false) {
       // Check revocation and apply the precondition inside one transaction after receiving the full body.
       return transaction(db, () => {
-        const id = principal(token)
+        const id = documentOwner(token, resource, requireLink)
         if (previous !== null) {
           return db.prepare('UPDATE user_documents SET body=?,etag=? WHERE user_id=? AND resource=? AND etag=?')
             .run(body, etag, id, resource, previous).changes
