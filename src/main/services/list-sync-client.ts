@@ -14,6 +14,7 @@ const messages = {
   revision: '名单版本无效，请重新检查服务端名单。',
   auth: '同步服务拒绝访问，请核对同步密钥。',
   conflict: '服务端名单版本已变化，请重新检查名单后再同步。',
+  unlinked: '此 Steam 账号尚未绑定，请刷新绑定状态。',
   tooLarge: '名单超过同步大小限制。',
   server: '同步服务返回了意外状态，请重新检查服务端名单。',
   connection: '同步连接中断或超时。请检查服务地址和 HTTPS，再重新检查服务端名单。',
@@ -108,10 +109,13 @@ function documentUrl(origin: string, path: SyncPath): URL {
 }
 
 export async function readSyncDocument<T>(connection: ListSyncConnection, path: SyncPath,
-  parse: (value: unknown) => T, signal?: AbortSignal, request?: SyncRequest): Promise<{ etag: string; document: T } | null> {
+  parse: (value: unknown) => T, signal?: AbortSignal, request?: SyncRequest, requireLink = false): Promise<{ etag: string; document: T } | null> {
   const url = documentUrl(connection.origin, path)
-  const response = await send(url, { method: 'GET', headers: requestHeaders(connection.token), signal }, request)
+  const headers = requestHeaders(connection.token)
+  if (requireLink) headers.set('X-Toolbox-Require-Link', '1')
+  const response = await send(url, { method: 'GET', headers, signal }, request)
   try {
+    if (requireLink && response.status === 403) throw syncError('unlinked')
     if (response.status === 404) return null
     if (response.status !== 200) throw statusError(response.status)
     const etag = revision(response)
@@ -123,13 +127,14 @@ export async function readSyncDocument<T>(connection: ListSyncConnection, path: 
 }
 
 export async function writeSyncDocument<T>(connection: ListSyncConnection, path: SyncPath, document: T,
-  parse: (value: unknown) => T, expectedEtag: string | null, signal?: AbortSignal, request?: SyncRequest): Promise<string> {
+  parse: (value: unknown) => T, expectedEtag: string | null, signal?: AbortSignal, request?: SyncRequest, requireLink = false): Promise<string> {
   const url = documentUrl(connection.origin, path)
   let body: string
   try { body = JSON.stringify(parse(document)) } catch { throw syncError('document') }
   if (Buffer.byteLength(body) > MAX_LIST_BYTES) throw syncError('tooLarge')
   const headers = requestHeaders(connection.token)
   headers.set('Content-Type', 'application/json')
+  if (requireLink) headers.set('X-Toolbox-Require-Link', '1')
   if (expectedEtag === null) headers.set('If-None-Match', '*')
   else {
     if (typeof expectedEtag !== 'string' || !revisionPattern.test(expectedEtag)) throw syncError('revision')
@@ -137,6 +142,7 @@ export async function writeSyncDocument<T>(connection: ListSyncConnection, path:
   }
   const response = await send(url, { method: 'PUT', headers, body, signal }, request)
   try {
+    if (requireLink && response.status === 403) throw syncError('unlinked')
     if (response.status !== 204) throw statusError(response.status)
     return revision(response, 'uncertainWrite')
   } finally {

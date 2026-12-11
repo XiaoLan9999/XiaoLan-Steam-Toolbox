@@ -27,6 +27,34 @@ function render(state: AppSnapshot, language: 'zh-CN' | 'en' = 'zh-CN') {
 }
 
 describe('toolbox welcome home', () => {
+  it('keeps the toolbox identity separate from the selected Steam profile and its session state', () => {
+    const state = snapshot()
+    state.accounts[0]!.sessionState = 'expired'
+    state.accounts[0]!.avatarUrl = 'https://example.invalid/fixture.png'
+    const actions = { onNavigate: vi.fn(), onLogin: vi.fn(), onSettings: vi.fn(), onCloud: vi.fn() }
+    const html = renderToStaticMarkup(<I18nProvider language="en"><WelcomePanel snapshot={state}
+      cloudUser="Fixture User" {...actions} /></I18nProvider>)
+    expect(html).toContain('Selected: Synthetic Friend')
+    expect(html).toContain('Sign-in required')
+    expect(html).toContain('src="https://example.invalid/fixture.png"')
+    expect(html).toContain('referrerPolicy="no-referrer"')
+    expect(html).toContain('Add Steam account')
+    expect(html).toContain('Toolbox account')
+    expect(html).toContain('Fixture User')
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
+  it('keeps both account actions available when Steam and the toolbox are signed out', () => {
+    const state = snapshot()
+    state.accounts = []
+    state.activeAccountId = null
+    const { html } = render(state)
+    expect(html).toContain('工具箱账号')
+    expect(html).toContain('添加账号（Steam）')
+    expect(html).not.toContain('welcome-cloud-user')
+    expect(html).not.toContain('已登录')
+  })
+
   it('shows the connection recovery notice on home without starting other work', () => {
     const actions = { onNavigate: vi.fn(), onLogin: vi.fn(), onSettings: vi.fn() }
     const html = renderToStaticMarkup(<I18nProvider language="en"><WelcomePanel snapshot={snapshot()} {...actions}

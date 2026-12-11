@@ -6,12 +6,11 @@ import { applyTheme, normalizeTheme, type Theme } from '../theme'
 import { UpdatePanel } from './UpdatePanel'
 import { SteamCompatibilityPanel } from './SteamCompatibilityPanel'
 import { ListSyncPanel } from './ListSyncPanel'
-import { ToolboxCloudPanel } from './ToolboxCloudPanel'
 import type { RunAction } from './types'
 import type { WindowCloseMode } from '../../../shared/window-lifecycle'
 
-export function SettingsModal({ snapshot, onClose, runAction }: {
-  snapshot: AppSnapshot; onClose(): void; runAction: RunAction
+export function SettingsModal({ snapshot, onClose, onCloud, runAction }: {
+  snapshot: AppSnapshot; onClose(): void; onCloud?(): void; runAction: RunAction
 }): React.JSX.Element {
   const { t } = useI18n()
   const [operation, setOperation] = useState<'export' | 'import' | null>(null)
@@ -29,11 +28,9 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
   const diagnosticBusy = useRef(false)
   const transfer = useRef(false)
   const [listTransfer, setListTransfer] = useState(false)
-  const [cloudTransfer, setCloudTransfer] = useState(false)
   const dataBusy = operation !== null || importBackup !== ''
-  const busy = dataBusy || listTransfer || cloudTransfer
+  const busy = dataBusy || listTransfer
   const account = snapshot.accounts.find(candidate => candidate.id === snapshot.activeAccountId)
-  // A cloud download can update these controls while the modal stays open.
   useEffect(() => setTheme(normalizeTheme(snapshot.theme)), [snapshot.theme])
   useEffect(() => setEnergySaving(snapshot.energySavingEnabled !== false), [snapshot.energySavingEnabled])
   useEffect(() => setCloseMode(snapshot.windowCloseMode ?? 'ask'), [snapshot.windowCloseMode])
@@ -100,9 +97,8 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
     <section className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-heading" onMouseDown={event => event.stopPropagation()}>
       <button className="modal-close" disabled={busy} onClick={onClose} aria-label={t('关闭', 'Close')}>×</button>
       <h2 id="settings-heading">{t('设置', 'Settings')}</h2>
-      {typeof window !== 'undefined' && window.steamCommenter?.cloud &&
-        <ToolboxCloudPanel api={window.steamCommenter.cloud} account={account} runAction={runAction}
-          disabled={dataBusy || listTransfer} onBusy={setCloudTransfer} />}
+      {onCloud && <button className="cloud-entry" disabled={busy || diagnosticOperation !== null || changingTheme || changingCloseMode || changingEnergySaving}
+        onClick={onCloud}>{t('工具箱账号与同步', 'Toolbox account & sync')} <span aria-hidden="true">→</span></button>}
       <div className="settings-appearance-grid">
         <label className="settings-language">
           {t('界面语言', 'Interface language')}
@@ -134,7 +130,7 @@ export function SettingsModal({ snapshot, onClose, runAction }: {
       <fieldset className="settings-update-controls" disabled={busy}><UpdatePanel state={snapshot.updater} preferences={snapshot.updatePreferences} runAction={runAction} /></fieldset>
       <fieldset className="settings-update-controls" disabled={busy}><SteamCompatibilityPanel state={snapshot.steamCompatibility} runAction={runAction} /></fieldset>
       <details><summary>{t('旧审阅版名单恢复与密钥同步', 'Earlier review lists and access-key sync')}</summary>
-        <ListSyncPanel key={`${account?.id}:${account?.steamId}`} account={account} disabled={dataBusy || cloudTransfer}
+        <ListSyncPanel key={`${account?.id}:${account?.steamId}`} account={account} disabled={dataBusy}
           runAction={runAction} onBusy={setListTransfer} />
       </details>
       <h3>{t('数据备份与迁移', 'Backup and migration')}</h3>

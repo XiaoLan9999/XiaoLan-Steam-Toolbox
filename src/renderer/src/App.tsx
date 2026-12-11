@@ -7,6 +7,7 @@ import { FriendsPanel } from './components/FriendsPanel'
 import { HistoryPanel } from './components/HistoryPanel'
 import { LoginModal } from './components/LoginModal'
 import { SettingsModal } from './components/SettingsModal'
+import { ToolboxCloudDialog } from './components/ToolboxCloudPanel'
 import ArtworkToolsPanel from './components/ArtworkToolsPanel'
 import { AccountStatusPanel } from './components/AccountStatusPanel'
 import { UpdateNotice } from './components/UpdateNotice'
@@ -131,6 +132,18 @@ export default function App(): React.JSX.Element {
   const [loginOpen, setLoginOpen] = useState(false)
   const [loginTarget, setLoginTarget] = useState<Pick<AccountView, 'steamId' | 'displayName'> | undefined>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const [cloudUser, setCloudUser] = useState<string | null>(null)
+  const cloudApi = window.steamCommenter?.cloud
+  useEffect(() => {
+    if (!cloudApi || cloudOpen) return
+    let live = true
+    void cloudApi.state().then(response => {
+      if (live) setCloudUser(response.ok ? response.data.username : null)
+    }).catch(() => { if (live) setCloudUser(null) })
+    return () => { live = false }
+  }, [cloudApi, cloudOpen])
+  const panelVisible = !settingsOpen && !loginOpen && !cloudOpen
   const [busy, setBusy] = useState<string | null>(null)
   const [fatalError, setFatalError] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -418,6 +431,7 @@ export default function App(): React.JSX.Element {
 
       <main className="workspace">
         {tab === 'home' ? <WelcomePanel snapshot={snapshot} onNavigate={setTab} onLogin={() => setLoginOpen(true)} onSettings={() => setSettingsOpen(true)}
+          cloudUser={cloudUser} onCloud={cloudApi ? () => setCloudOpen(true) : undefined}
           connectionNotice={activeAccount && <SessionRecoveryNotice account={activeAccount} busy={Boolean(busy)}
             onRetry={() => void runAction(t('正在重新连接保存的账号', 'Reconnecting the saved account'), async () => unwrap(await window.steamCommenter.refreshAccountStatus(activeAccount.id)))}
             onSignIn={() => signInAgain(activeAccount)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
@@ -426,8 +440,8 @@ export default function App(): React.JSX.Element {
               <h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={!settingsOpen && !loginOpen} />
-              : tab === 'authenticator' && authenticatorApi ? <SteamAuthenticatorPanel api={authenticatorApi} confirmationsApi={authenticatorConfirmationsApi} enrollmentApi={authenticatorEnrollmentApi} selectedSteamId={activeAccount?.steamId ?? null} visible={!settingsOpen && !loginOpen} />
+            <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={panelVisible} />
+              : tab === 'authenticator' && authenticatorApi ? <SteamAuthenticatorPanel api={authenticatorApi} confirmationsApi={authenticatorConfirmationsApi} enrollmentApi={authenticatorEnrollmentApi} selectedSteamId={activeAccount?.steamId ?? null} visible={panelVisible} />
               : <p>{t('组件暂不可用，请重新打开完整的新版本', 'This component is unavailable; reopen the complete new version')}</p>}</section>
           </>
         ) : tab === 'game-status' ? (
@@ -444,7 +458,7 @@ export default function App(): React.JSX.Element {
               <h1>{t('Steam 截图工具', 'Steam screenshots')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content"><ScreenshotToolsPanel visible={!settingsOpen && !loginOpen} runAction={runAction} /></section>
+            <section className="content"><ScreenshotToolsPanel visible={panelVisible} runAction={runAction} /></section>
           </>
         ) : tab === 'tools' ? (
           <>
@@ -452,7 +466,7 @@ export default function App(): React.JSX.Element {
               <h1>{t('艺术作品与小工具', 'Artwork & tools')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content"><ArtworkToolsPanel account={activeAccount} visible={!settingsOpen && !loginOpen && !busy} /></section>
+            <section className="content"><ArtworkToolsPanel account={activeAccount} visible={panelVisible && !busy} /></section>
           </>
         ) : activeAccount ? (
           <>
@@ -535,7 +549,11 @@ export default function App(): React.JSX.Element {
         ))}
       </div>
       <LoginModal open={loginOpen} target={loginTarget} onClose={() => { setLoginOpen(false); setLoginTarget(undefined) }} onSuccess={refresh} />
-      {settingsOpen && <SettingsModal snapshot={snapshot} onClose={() => setSettingsOpen(false)} runAction={runAction} />}
+      {settingsOpen && <SettingsModal snapshot={snapshot} onClose={() => setSettingsOpen(false)} runAction={runAction}
+        onCloud={cloudApi ? () => { setSettingsOpen(false); setCloudOpen(true) } : undefined} />}
+      {cloudOpen && !loginOpen && cloudApi && <ToolboxCloudDialog api={cloudApi} account={activeAccount ?? undefined}
+        runAction={runAction} onClose={() => setCloudOpen(false)}
+        onSteamLogin={account => account ? signInAgain(account) : setLoginOpen(true)} />}
     </div></I18nProvider>
   )
 }

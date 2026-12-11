@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isListSteamId, parseCloudSettings, parseListSnapshot, type CloudSettingsDocument, type ListSnapshot } from '../../services/list-sync/schema'
+import { isListSteamId, parseCloudSettings, parseListSnapshot, parseSteamLinks, type CloudSettingsDocument, type ListSnapshot } from '../../services/list-sync/schema'
 import { DomainError } from '../shared/domain'
+import type { CloudSteamLinks } from '../shared/toolbox-cloud'
 import { readSyncDocument, readSyncJson, syncOrigin, writeSyncDocument } from './services/list-sync-client'
 import { requestToolboxCloud } from './toolbox-cloud-request'
 
@@ -25,6 +26,7 @@ export interface ToolboxCloudAuth {
 
 interface CloudClientOptions {
   userData: string
+  requireLink?: boolean
   cipher: { isAvailable(): boolean; encrypt(value: string): Buffer; decrypt(value: Buffer): string }
 }
 
@@ -54,7 +56,10 @@ const errors = {
   logoutUnconfirmed: '本机已退出，服务器暂未确认注销该会话',
   server: '工具箱账号服务返回异常，请核对服务器地址',
   connection: '连接工具箱账号服务失败，请检查网络和服务器地址',
-  registerUnconfirmed: '无法确认注册是否完成，可先尝试用该用户名登录'
+  registerUnconfirmed: '无法确认注册是否完成，可先尝试用该用户名登录',
+  linkUnconfirmed: '暂时无法确认绑定结果，请刷新绑定列表',
+  linkLimit: '已达到 Steam 账号绑定上限',
+  linksUnsupported: '此服务器尚未支持 Steam 账号绑定'
 }
 
 function cloudError(reason: keyof typeof errors): DomainError {
@@ -241,18 +246,48 @@ export class ToolboxCloudClient {
     return this.authorized(id, (session, signal) => readSyncDocument(session, '/v2/settings', parseCloudSettings, signal, requestToolboxCloud))
   }
 
+  async steamLinks(id: string, change?: { method: 'PUT' | 'DELETE'; steamId: string }): Promise<CloudSteamLinks> {
+    if (change && (!isListSteamId(change.steamId) || !['PUT', 'DELETE'].includes(change.method))) throw cloudError('invalidInput')
+    return this.authorized(id, async (session, signal) => {
+      const path = change ? '/v2/steam-links/' + change.steamId : '/v2/steam-links'
+      let response: Response
+      try {
+        response = await requestToolboxCloud(new URL(path, session.origin), {
+          method: change?.method ?? 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          headers: { Accept: 'application/json', Authorization: 'Bearer ' + session.token }
+        })
+      } catch { throw cloudError(change ? 'linkUnconfirmed' : 'connection') }
+      try {
+        if (response.status === 401 || response.status === 403) throw new DomainError('listSync.error.auth', errors.session)
+        if (response.status === 404 || response.status === 405) throw cloudError('linksUnsupported')
+        if (response.status === 429) throw cloudError(change?.method === 'PUT' ? 'linkLimit' : 'rateLimited')
+        if (response.status !== 200) throw cloudError(change ? 'linkUnconfirmed' : 'server')
+        let result: CloudSteamLinks
+        try { result = parseSteamLinks(await readSyncJson(response, 16_384)) }
+        catch { throw cloudError(change ? 'linkUnconfirmed' : 'server') }
+        if (change && result.links.some(link => link.steamId === change.steamId) !== (change.method === 'PUT')) {
+          throw cloudError('linkUnconfirmed')
+        }
+        return result
+      } finally { void response.body?.cancel().catch(() => undefined) }
+    })
+  }
+
   writeSettings(id: string, document: CloudSettingsDocument, etag: string | null) {
     return this.authorized(id, (session, signal) => writeSyncDocument(session, '/v2/settings', document, parseCloudSettings, etag, signal, requestToolboxCloud))
   }
 
   async readLists(id: string, owner: string) {
     if (!isListSteamId(owner)) throw new DomainError('listSync.error.owner', '请选择有效的 Steam 账号')
-    return this.authorized(id, (session, signal) => readSyncDocument(session, `/v2/lists/${owner}`, raw => parseListSnapshot(raw, owner), signal, requestToolboxCloud))
+    return this.authorized(id, (session, signal) => readSyncDocument(session, `/v2/lists/${owner}`,
+      raw => parseListSnapshot(raw, owner), signal, requestToolboxCloud, this.options.requireLink))
   }
 
   async writeLists(id: string, document: ListSnapshot, etag: string | null) {
     const owner = document?.ownerSteamId
     if (!isListSteamId(owner)) throw new DomainError('listSync.error.owner', '请选择有效的 Steam 账号')
-    return this.authorized(id, (session, signal) => writeSyncDocument(session, `/v2/lists/${owner}`, document, raw => parseListSnapshot(raw, owner), etag, signal, requestToolboxCloud))
+    return this.authorized(id, (session, signal) => writeSyncDocument(session, `/v2/lists/${owner}`, document,
+      raw => parseListSnapshot(raw, owner), etag, signal, requestToolboxCloud, this.options.requireLink))
   }
 }

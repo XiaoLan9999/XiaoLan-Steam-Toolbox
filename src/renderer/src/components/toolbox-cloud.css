@@ -1,11 +1,116 @@
-.toolbox-cloud { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.toolbox-cloud [role="alert"] { overflow-wrap: anywhere; color: var(--red); }
-.cloud-auth-fields { border: 0; min-width: 0; margin: 0; padding: 0; }
-.cloud-auth-fields label { display: grid; gap: 4px; margin-bottom: 10px; }
-.cloud-auth-fields input { width: 100%; min-width: 0; }
-.toolbox-cloud label.cloud-check { display: flex; align-items: center; gap: 8px; }
-.toolbox-cloud .cloud-check input { width: auto; margin: 0; }
-.cloud-session { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-.cloud-session div { min-width: 0; overflow-wrap: anywhere; }
-.cloud-session small { display: block; color: var(--muted); }
-.cloud-session button { flex: none; }
+.cloud-entry {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  color: var(--blue);
+  background: var(--sky-soft);
+  font-weight: 600;
+}
+dialog.modal.cloud-dialog {
+  padding: 0;
+  margin: auto;
+  width: min(724px, 94vw);
+  max-height: calc(100vh - 48px);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+  border-color: var(--line);
+  border-radius: 18px;
+}
+.cloud-dialog::backdrop { background: #04172475; backdrop-filter: blur(5px); }
+.cloud-dialog .modal-close { z-index: 1; line-height: 1; }
+.cloud-dialog .cloud-progress {
+  position: sticky;
+  bottom: 0;
+  padding: 8px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--blue);
+  background: var(--sky-soft);
+}
+.toolbox-cloud { overflow-wrap: anywhere; }
+.toolbox-cloud p { margin: 0; font-size: 13px; color: var(--muted); }
+.toolbox-cloud [role="alert"] { color: var(--red); }
+.toolbox-cloud :is(small, summary) { display: block; color: var(--muted); font-size: 12px; }
+.toolbox-cloud summary { display: list-item; cursor: pointer; width: fit-content; }
+.toolbox-cloud summary:hover, .toolbox-cloud details[open] summary { color: var(--blue); }
+.toolbox-cloud details[open] summary { margin-bottom: 8px; }
+.toolbox-cloud button:hover:not(:disabled) { border-color: var(--sky); color: var(--blue); }
+.cloud-auth { display: grid; grid-template-columns: 40% minmax(0, 1fr); min-height: 460px; }
+.cloud-intro {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 30px;
+  color: #fff;
+  background:
+    radial-gradient(ellipse at left bottom, #27968585, transparent 70%),
+    radial-gradient(ellipse at right top, #338bb2a6, transparent 76%),
+    #103449;
+}
+.cloud-intro svg { width: 100%; margin-bottom: 18px; }
+.cloud-intro h2 { margin: 0 0 9px; font-size: 25px; letter-spacing: .02em; }
+.cloud-intro p { color: #d0ebf6; font-size: 14px; line-height: 1.8; }
+.cloud-auth form { padding: 38px 36px 26px; align-self: center; }
+.cloud-auth-fields { display: grid; gap: 13px; border: 0; min-width: 0; margin: 0; padding: 0; }
+.cloud-auth-fields .segmented { width: fit-content; min-width: 178px; margin-bottom: 4px; }
+.cloud-auth-fields .segmented button { padding: 7px 15px; font-weight: 600; }
+.cloud-auth-fields .segmented button.active { color: var(--blue); background: var(--panel); box-shadow: var(--shadow); }
+.cloud-auth-fields label { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
+.cloud-auth-fields input { width: 100%; min-width: 0; padding: 10px 12px; font-size: 14px; font-weight: 400; }
+.cloud-auth-fields input::placeholder { font-size: 13px; }
+.cloud-auth-fields .cloud-submit { padding: 10px 15px; }
+.cloud-dialog .toolbox-cloud button.primary {
+  background: var(--blue) !important;
+  color: var(--panel) !important;
+  border-color: transparent !important;
+}
+.cloud-dialog .toolbox-cloud button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.toolbox-cloud label.cloud-check { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-weight: 400; cursor: pointer; }
+.toolbox-cloud .cloud-check input { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--blue); }
+.cloud-auth-fields .cloud-check + .cloud-check { margin-top: -6px; }
+.cloud-content { display: grid; gap: 16px; padding: 24px 26px; }
+.cloud-row, .cloud-identity { display: flex; align-items: center; gap: 12px; }
+.cloud-row { flex-wrap: wrap; }
+.cloud-identity { flex: 1; min-width: 180px; font-size: 16px; }
+.cloud-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--panel-3);
+  color: var(--blue);
+  font-size: 20px;
+  font-weight: 700;
+}
+.cloud-session { padding-right: 40px; }
+.cloud-session .cloud-icon { background: linear-gradient(140deg, #297ba1, #1c716b); color: white; border-radius: 50%; width: 48px; height: 48px; }
+.cloud-session strong { font-size: 19px; }
+.cloud-session button { font-size: 13px; padding: 6px 10px; }
+.cloud-steam { display: grid; gap: 12px; background: var(--sky-soft); padding: 15px; border: 1px solid var(--sky); border-radius: 13px; }
+.cloud-steam details .cloud-row { padding: 6px 0; justify-content: space-between; }
+.cloud-linked { font-size: 13px; color: var(--green); font-weight: 600; }
+.cloud-confirm { display: grid; gap: 6px; padding: 13px 15px; border-radius: 10px; background: var(--panel); }
+.cloud-confirm .cloud-row { justify-content: flex-end; }
+.cloud-content .list-sync-source { border-radius: 12px; margin: 0; padding: 12px 16px 15px; }
+.cloud-content .list-sync-source legend { font-size: 15px; }
+.cloud-content .list-sync-source .settings-transfer-actions { margin-top: 10px; }
+.cloud-content .list-sync-source button { font-size: 13px; color: var(--blue); }
+.cloud-content label.cloud-check { margin: 12px 0 0; }
+@media (max-height: 660px) {
+  .cloud-auth form { padding-block: 20px; }
+  .cloud-auth-fields { gap: 10px; }
+  .cloud-auth-fields input:not([type="checkbox"]) { padding-block: 7px; }
+  .cloud-content { padding: 18px 22px; gap: 12px; }
+}
+@media (max-width: 640px) {
+  .cloud-auth { grid-template-columns: minmax(0, 1fr); }
+  .cloud-intro { padding: 18px 54px 18px 22px; }
+  .cloud-intro svg { display: none; }
+  .cloud-intro h2 { font-size: 19px; }
+  .cloud-auth form { padding: 20px 22px; }
+}

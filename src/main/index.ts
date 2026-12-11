@@ -11,6 +11,7 @@ import { ListSync } from './list-sync'
 import { ToolboxCloudClient } from './toolbox-cloud-client'
 import { ToolboxCloudProfile } from './toolbox-cloud-profile'
 import { registerToolboxCloud } from './toolbox-cloud-ipc'
+import { ToolboxSteamLinks } from './toolbox-steam-links'
 import { readReviewSyncLists } from './list-sync-store'
 import type { ListSyncTarget } from '../shared/list-sync'
 import { applyPendingDataImport, discardPreparedDataImport, prepareDataImport, queueDataImport, type PreparedDataImport } from './data-import'
@@ -842,7 +843,7 @@ function registerIpcHandlers(): void {
     if (!shuttingDown && mainWindow && !mainWindow.isDestroyed())
       mainWindow.webContents.send('app:event', { type: 'snapshotChanged' } satisfies AppEvent)
   }
-  const cloudClient = new ToolboxCloudClient({ userData: app.getPath('userData'), cipher: createSecretCipher() })
+  const cloudClient = new ToolboxCloudClient({ userData: app.getPath('userData'), cipher: createSecretCipher(), requireLink: true })
   cloudProfile = new ToolboxCloudProfile({ client: cloudClient, store, assertReady, requireOwner, onStatusChanged: changed,
     afterSettingsApplied: () => {
       nativeTheme.themeSource = store.getTheme()
@@ -852,6 +853,16 @@ function registerIpcHandlers(): void {
     }
   })
   registerToolboxCloud(handle, cloudClient, cloudProfile)
+  const steamLinks = new ToolboxSteamLinks({
+    client: cloudClient, steam, requireOwner, assertReady,
+    resetLists: steamId => {
+      const activeId = store.getActiveAccountId()
+      if (activeId && store.getAccount(activeId)?.steamId === steamId) cloudProfile?.resetLists()
+    }
+  })
+  handle('cloud:steamLinks', (sessionId: string) => steamLinks.list(sessionId))
+  handle('cloud:bindSteam', (sessionId: string, accountId: string) => steamLinks.bind(sessionId, accountId))
+  handle('cloud:unbindSteam', (sessionId: string, steamId: string) => steamLinks.unbind(sessionId, steamId))
   const listSync = new ListSync({
     requireOwner,
     exportLists: id => store.exportSyncLists(id),

@@ -9,7 +9,7 @@ import type { StatusCopySnapshot } from '../shared/status-copy'
 import type { PersonaLockSnapshot } from '../shared/persona-lock'
 import type { WindowUiState } from '../shared/window-ui'
 import type { ListSyncSummary } from '../shared/list-sync'
-import type { CloudAccountState, CloudPreview, CloudProfileStatus } from '../shared/toolbox-cloud'
+import type { CloudAccountState, CloudPreview, CloudProfileStatus, CloudSteamLinks } from '../shared/toolbox-cloud'
 import type { SteamCachedAccountsSnapshot, SteamCachedAccountActionResult } from '../shared/steam-cached-accounts'
 import type { SteamAuthenticatorSnapshot } from '../shared/steam-authenticator'
 import type { SteamAuthenticatorExportResult } from '../shared/steam-authenticator'
@@ -39,6 +39,9 @@ const api: SteamFriendCommenterApi = {
     state: () => invoke<CloudAccountState>('cloud:state'),
     authenticate: (mode, input) => invoke<CloudAccountState>('cloud:authenticate', mode, input),
     logout: id => invoke<CloudAccountState>('cloud:logout', id),
+    steamLinks: id => invoke<CloudSteamLinks>('cloud:steamLinks', id),
+    bindSteam: (sessionId, accountId) => invoke<CloudSteamLinks>('cloud:bindSteam', sessionId, accountId),
+    unbindSteam: (sessionId, steamId) => invoke<CloudSteamLinks>('cloud:unbindSteam', sessionId, steamId),
     inspect: target => invoke<CloudPreview>('cloud:inspect', target),
     upload: (target, revision) => invoke<CloudPreview>('cloud:upload', target, revision),
     download: (target, revision) => invoke<CloudPreview>('cloud:download', target, revision),
