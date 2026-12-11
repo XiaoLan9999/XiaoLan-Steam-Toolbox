@@ -17,19 +17,19 @@ function message(code: string, t: Translate): string {
     case 'CLOUD_LINK_LOGIN_REQUIRED':
     case 'STATUS_CHECK_UNAVAILABLE':
     case 'CLOUD_LINK_UNVERIFIED':
-      return t('未能验证当前 Steam 账号，请检查网络或重新登录 Steam 后再试', 'Could not verify Steam. Check the connection or sign in to Steam again.')
+      return t('未能验证当前 Steam 账号，请检查网络或重新登录 Steam 后再试', 'Could not verify Steam. Check the connection or sign in to Steam again')
     case 'CLOUD_LINK_BUSY':
-      return t('正在更新绑定，请稍后重试', 'Links are being updated. Try again shortly.')
+      return t('正在更新绑定，请稍后重试', 'Links are being updated. Try again shortly')
     case 'CLOUD_LINK_CHANGED':
     case 'STATUS_CHECK_ACCOUNT_CHANGED':
     case 'listSync.error.unlinked':
-      return t('绑定已变化，请重新打开工具箱账号并核对 SteamID', 'The link changed. Reopen Toolbox account and check the SteamID.')
+      return t('绑定已变化，请重新打开工具箱账号并核对 SteamID', 'The link changed. Reopen Toolbox account and check the SteamID')
     case 'cloud.error.linkUnconfirmed':
-      return t('服务器未确认此次更改，请刷新核对绑定状态', 'The server did not confirm the change. Refresh to check the link.')
+      return t('服务器未确认此次更改，请刷新核对绑定状态', 'The server did not confirm the change. Refresh to check the link')
     case 'cloud.error.linksUnsupported':
-      return t('当前服务器不支持绑定，请先更新同步服务', 'Update the sync server to support Steam links.')
+      return t('当前服务器不支持绑定，请先更新同步服务', 'Update the sync server to support Steam links')
     case 'cloud.error.linkLimit':
-      return t('已达绑定上限或请求过于频繁，请检查已绑定账号后重试', 'Check existing links or wait before trying again.')
+      return t('已达绑定上限或请求过于频繁，请检查已绑定账号后重试', 'Check existing links or wait before trying again')
     case 'CLOUD_PROFILE_PULL_FIRST':
       return t('云端名单已更新。请先预览并下载，核对后再预览并上传本机改动', 'The cloud lists changed. Preview and download first, then preview and upload your local changes')
     case 'listSync.error.tooLarge':
@@ -153,7 +153,7 @@ function CloudResource({ api, target, busy, request }: {
   return <fieldset className="list-sync-source" data-cloud-kind={kind} disabled={busy}>
     <legend>{settings ? t('个人设置', 'Personal settings') : t('好友分类与黑名单', 'Friend groups and blacklist')}</legend>
     {settings ? <p>{t('同步语言、主题、后台节能和关闭窗口方式', 'Sync the language, theme, energy saving and window close behavior')}</p>
-      : <p>{t('首次合并保留已有条目，后续同步包含删除操作。', 'The first merge keeps existing entries. Later syncs include deletions.')}</p>}
+      : <p>{t('首次合并保留已有条目，后续同步包含删除操作', 'The first merge keeps existing entries. Later syncs include deletions')}</p>}
     <div className="settings-transfer-actions">
       <button type="button" onClick={() => void sync('inspect')}>{settings ? t('预览云端设置', 'Preview cloud settings') : t('预览云端名单', 'Preview cloud lists')}</button>
       {preview && <button type="button" onClick={() => void sync('upload')}>{settings ? t('将本机设置保存到云端', 'Save settings to cloud') : t('将名单合并到云端', 'Merge lists into cloud')}</button>}
@@ -259,8 +259,8 @@ function SteamLinks({ api, account, onSteamLogin, sessionId, username, busy, req
       {confirm && <div className="cloud-confirm" role="group" aria-label={t('核对账号', 'Check account')}>
         <strong>{confirm.bind ? t(`将 Steam 账号 ${confirm.steamId} 绑定到「${username}」？`, `Link Steam account ${confirm.steamId} to ${username}?`)
           : t(`从「${username}」解绑 ${confirm.steamId}？`, `Unlink ${confirm.steamId} from ${username}?`)}</strong>
-        <p>{confirm.bind ? t('只记录 SteamID 和绑定时间。好友名单需另行确认同步。', 'Only your SteamID and link date are recorded. Sync lists separately.')
-          : t('停止此账号的名单同步，保留本机和云端名单。', 'List sync will stop. Local and cloud lists will be kept.')}</p>
+        <p>{confirm.bind ? t('只记录 SteamID 和绑定时间。好友名单需另行确认同步', 'Only your SteamID and link date are recorded. Sync lists separately')
+          : t('停止此账号的名单同步，保留本机和云端名单', 'List sync will stop. Local and cloud lists will be kept')}</p>
         <div className="cloud-row">
           <button type="button" disabled={busy} data-action="cancel-link" onClick={() => setConfirm(null)}>{t('取消', 'Cancel')}</button>
           <button type="button" className="primary" disabled={busy} data-action={confirm.bind ? 'confirm-bind' : 'confirm-unbind'}
@@ -363,9 +363,9 @@ export function ToolboxCloudPanel({ api, account, disabled, onBusy, runAction, o
           <button type="button" disabled={busy} onClick={() => void signOut()}>{t('退出工具箱账号', 'Sign out')}</button>
         </div>
         {error && <p role="alert">{message(error, t)}</p>}
-        {rememberUnavailable && <p role="status">{t('此设备未能记住登录，关闭工具箱后需要重新登录', 'Sign in again after closing the toolbox. This device could not save your login.')}</p>}
+        {rememberUnavailable && <p role="status">{t('此设备未能记住登录，关闭工具箱后需要重新登录', 'Sign in again after closing the toolbox. This device could not save your login')}</p>}
         {session.settingsIssue && <p role="status">{session.settingsIssue === 'CLOUD_PROFILE_EMPTY'
-          ? t('云端暂无设置，已保留本机设置', 'No cloud settings yet. Local settings were kept.')
+          ? t('云端暂无设置，已保留本机设置', 'No cloud settings yet. Local settings were kept')
           : message(session.settingsIssue, t)}</p>}
         <SteamLinks key={[session.sessionId, account?.id, account?.steamId, account?.sessionState].join('/')} api={api} onExpired={expired}
           account={account} sessionId={session.sessionId} username={session.username ?? ''} onSteamLogin={onSteamLogin} busy={busy} request={request} />
@@ -381,7 +381,7 @@ export function ToolboxCloudPanel({ api, account, disabled, onBusy, runAction, o
             <path d="M42 30v14m-7-7h14m131 84v10m-5-5h10" stroke="#e1f4ff" strokeWidth="2" />
           </svg>
           <h2 id="toolbox-cloud-heading">{t('工具箱账号', 'Toolbox account')}</h2>
-          <p>{t('跨设备同步个人设置。绑定 Steam 后，还能同步好友分类和黑名单。', 'Sync preferences across devices. Link Steam to sync friend groups and your blacklist.')}</p>
+          <p>{t('跨设备同步个人设置。绑定 Steam 后，还能同步好友分类和黑名单', 'Sync preferences across devices. Link Steam to sync friend groups and your blacklist')}</p>
         </div>
         <form onSubmit={event => { event.preventDefault(); void signIn() }}>
           <fieldset disabled={busy} className="cloud-auth-fields">
