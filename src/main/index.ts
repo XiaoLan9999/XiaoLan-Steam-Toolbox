@@ -164,9 +164,12 @@ let windowEnergySaver: ReturnType<typeof createWindowEnergySaver> | undefined
 let energySavingActive = false
 const backgroundUiEvents = new BackgroundUiEvents()
 const resumeUpdateChecks = (): void => updateScheduler?.resume()
+const wakeMainWindow = (): void => windowEnergySaver?.wake()
 const stopUpdateChecks = (): void => {
   updateScheduler?.shutdown()
   powerMonitor.removeListener('resume', resumeUpdateChecks)
+  powerMonitor.removeListener('resume', wakeMainWindow)
+  powerMonitor.removeListener('unlock-screen', wakeMainWindow)
 }
 const updatePackageKind: UpdatePackageKind = process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'setup'
 const quitDrain = new QuitDrain({
@@ -201,9 +204,7 @@ if (!hasSingleInstanceLock) app.quit()
 
 app.on('second-instance', (_event, commandLine) => {
   if (!mainWindow) return
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
+  showMainWindow()
   pendingSteamShortcut = steamProfileShortcutTarget(commandLine)
   void runPendingSteamShortcut()
 })
@@ -533,6 +534,8 @@ app.whenReady().then(async () => {
     check: () => updater.checkForUpdates()
   })
   powerMonitor.on('resume', resumeUpdateChecks)
+  powerMonitor.on('resume', wakeMainWindow)
+  powerMonitor.on('unlock-screen', wakeMainWindow)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -613,6 +616,7 @@ function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); return }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show(); mainWindow.focus()
+  wakeMainWindow()
 }
 
 function ensureTray(): boolean {
@@ -640,9 +644,14 @@ function ensureTray(): boolean {
 }
 
 function getWindowUiState(): WindowUiState {
+  // A renderer can miss a foreground IPC during restore. Reconcile native
+  // flags before replying, even if heavy snapshot updates are still suspended.
+  windowEnergySaver?.refresh()
   return {
     maximized: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized(),
     focused: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+    energySavingEnabled: store.getEnergySavingEnabled(),
+    energySavingActive,
     language: store.getLanguage()
   }
 }
@@ -693,6 +702,10 @@ function createWindow(): void {
     record: event => diagnostics?.rendererEvent(event),
     hideEmbeddedView: () => { if (mainWindow === artworkWindow) artworkBrowser?.setBounds(null) }
   })
+  const publishEnergy = (): void => {
+    if (mainWindow !== artworkWindow || shuttingDown || artworkWindow.isDestroyed() || artworkWindow.webContents.isDestroyed()) return
+    artworkWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled: store.getEnergySavingEnabled(), active: energySavingActive } satisfies AppEvent)
+  }
   const energySaver = createWindowEnergySaver({
     window: artworkWindow,
     enabled: () => store.getEnergySavingEnabled(),
@@ -700,10 +713,10 @@ function createWindow(): void {
       if (mainWindow !== artworkWindow) return
       energySavingActive = active
       backgroundUiEvents.setBackground(active)
-      artworkBrowser?.setEnergySaving(active)
-      if (shuttingDown || artworkWindow.isDestroyed()) return
-      artworkWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled: store.getEnergySavingEnabled(), active } satisfies AppEvent)
+      try { artworkBrowser?.setEnergySaving(active) } catch { /* A detached child must not block the parent. */ }
+      publishEnergy()
     },
+    onForeground: publishEnergy,
     compact: () => { screenshotImageAdapter?.releaseIdleWorker() }
   })
   windowEnergySaver = energySaver
@@ -732,7 +745,7 @@ function createWindow(): void {
     screenshotImageAdapter?.closeWorker()
   })
 
-  mainWindow.once('ready-to-show', () => { mainWindow?.show(); void runPendingSteamShortcut() })
+  mainWindow.once('ready-to-show', () => { mainWindow?.show(); energySaver.wake(); void runPendingSteamShortcut() })
   mainWindow.webContents.session.on('will-download', (_event, item, contents) => {
     if (contents.id !== mainWindow?.webContents.id || !item.getURL().startsWith('blob:') ||
       item.getMimeType() !== 'image/png') return

@@ -13,6 +13,7 @@ import {
 import type { ArtworkBounds, ArtworkBrowserState, ArtworkTool } from '../../../shared/artwork-browser'
 import type { ProfileBackgroundCatalog, ProfileBackgroundIssue, SteamProfileBackground } from '../../../shared/profile-backgrounds'
 import type { AccountView, IpcResult } from '../../../shared/types'
+import { subscribeEnergySaving } from '../energy-saving'
 import { useI18n, type Translate } from '../i18n'
 import './artwork-tools.css'
 
@@ -436,23 +437,44 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
       void window.steamCommenter.setArtworkToolBounds(null).catch(() => undefined)
       return
     }
-    let frame = 0
+    let frame: number | null = null
+    let disposed = false
     const measure = (): void => {
-      frame = 0
+      frame = null
+      if (disposed || !host.isConnected || document.visibilityState === 'hidden') return
+      if (authenticatedTool && (!currentAccount.current.authenticated || currentAccount.current.id !== browser.accountId)) return
       const bounds = artworkHostBounds(host.getBoundingClientRect(), window.innerWidth, window.innerHeight)
       void window.steamCommenter.setArtworkToolBounds(bounds).catch(() => undefined)
     }
-    const schedule = (): void => { if (!frame) frame = window.requestAnimationFrame(measure) }
+    const schedule = (): void => {
+      if (!disposed && frame === null && document.visibilityState !== 'hidden') frame = window.requestAnimationFrame(measure)
+    }
+    // The native child can lose its bounds on minimize even if the DOM host
+    // keeps its size. Do not wait on a pre-hide frame or another ResizeObserver.
+    const restore = (): void => {
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      measure()
+      schedule()
+    }
+    const unsubscribe = subscribeEnergySaving(saving => { if (!saving) restore() })
     const observer = new ResizeObserver(schedule)
     observer.observe(host)
     window.addEventListener('resize', schedule)
     window.addEventListener('scroll', schedule, true)
+    window.addEventListener('focus', restore)
+    window.addEventListener('pageshow', restore)
+    document.addEventListener('visibilitychange', restore)
     schedule()
     return () => {
-      if (frame) window.cancelAnimationFrame(frame)
+      disposed = true
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      unsubscribe()
       observer.disconnect()
       window.removeEventListener('resize', schedule)
       window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('focus', restore)
+      window.removeEventListener('pageshow', restore)
+      document.removeEventListener('visibilitychange', restore)
       void window.steamCommenter.setArtworkToolBounds(null).catch(() => undefined)
     }
   }, [visible, browser.tool, account?.id, account?.sessionState, browser.accountId, expanded])

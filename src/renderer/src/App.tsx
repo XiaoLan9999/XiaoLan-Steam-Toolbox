@@ -178,24 +178,35 @@ export default function App(): React.JSX.Element {
     return refreshController.current?.refresh() ?? Promise.resolve()
   }, [])
 
-  useEffect(() => {
-    let mounted = true
-    const saver = createRendererEnergySaver({ onChange: active => {
-      if (!mounted) return
-      backgroundUi.current = active
-      if (active) backgroundDirty.current = true
-      if (!active && backgroundDirty.current) {
-        backgroundDirty.current = false
-        void refreshController.current?.refresh()
-      }
-    } })
-    energySaver.current = saver
-    return () => { mounted = false; saver.dispose(); if (energySaver.current === saver) energySaver.current = null }
+  const applyEnergy = useCallback((enabled: boolean, active: boolean) => {
+    energyRevision.current += 1
+    latestEnergy.current = { enabled, active }
+    energySaver.current?.update(enabled, active)
+    setSnapshot(current => current && (current.energySavingEnabled !== enabled || current.energySavingActive !== active)
+      ? { ...current, energySavingEnabled: enabled, energySavingActive: active } : current)
   }, [])
 
   useEffect(() => {
-    energySaver.current?.update(snapshot?.energySavingEnabled !== false, snapshot?.energySavingActive === true)
-  }, [snapshot?.energySavingEnabled, snapshot?.energySavingActive])
+    let mounted = true
+    const saver = createRendererEnergySaver({
+      readWindowState: async () => {
+        const response = await window.steamCommenter.windowUi?.state()
+        return response?.ok ? response.data : undefined
+      },
+      onForeground: enabled => applyEnergy(enabled, false),
+      onChange: active => {
+        if (!mounted) return
+        backgroundUi.current = active
+        if (active) backgroundDirty.current = true
+        if (!active && backgroundDirty.current) {
+          backgroundDirty.current = false
+          void refreshController.current?.refresh()
+        }
+      }
+    })
+    energySaver.current = saver
+    return () => { mounted = false; saver.dispose(); if (energySaver.current === saver) energySaver.current = null }
+  }, [applyEnergy])
 
   useEffect(() => {
     const controller = createSnapshotRefresh(async () => {
@@ -203,10 +214,12 @@ export default function App(): React.JSX.Element {
       const loadedEnergyRevision = energyRevision.current
       return { snapshot: unwrap(await window.steamCommenter.getSnapshot()), batchRevision: revision, energyRevision: loadedEnergyRevision }
     }, ({ snapshot: loaded, batchRevision: revision, energyRevision: loadedEnergyRevision }) => {
-      const energy = latestEnergy.current
-      const next = energy && loadedEnergyRevision < energyRevision.current
+      // A newer event has already updated the saver. Replaying it here could
+      // cancel a foreground probe that began while the snapshot was loading.
+      const energy = loadedEnergyRevision < energyRevision.current ? latestEnergy.current : null
+      const next = energy
         ? { ...loaded, energySavingEnabled: energy.enabled, energySavingActive: energy.active } : loaded
-      energySaver.current?.update(next.energySavingEnabled !== false, next.energySavingActive === true)
+      if (!energy) energySaver.current?.update(next.energySavingEnabled !== false, next.energySavingActive === true)
       if (backgroundUi.current && initialSnapshotLoaded.current) {
         backgroundDirty.current = true
         return
@@ -228,10 +241,7 @@ export default function App(): React.JSX.Element {
     void controller.refresh()
     const unsubscribe = window.steamCommenter.onEvent((event: AppEvent) => {
       if (event.type === 'energySavingChanged') {
-        energyRevision.current += 1
-        latestEnergy.current = { enabled: event.enabled, active: event.active }
-        energySaver.current?.update(event.enabled, event.active)
-        setSnapshot(current => current ? { ...current, energySavingEnabled: event.enabled, energySavingActive: event.active } : current)
+        applyEnergy(event.enabled, event.active)
         return
       }
       if (backgroundUi.current && ['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged', 'steamCompatibilityChanged'].includes(event.type)) {
@@ -263,7 +273,7 @@ export default function App(): React.JSX.Element {
       controller.dispose()
       if (refreshController.current === controller) refreshController.current = null
     }
-  }, [pushToast])
+  }, [applyEnergy, pushToast])
 
   useEffect(() => {
     setSelectedFriends(new Set())
