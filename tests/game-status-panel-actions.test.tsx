@@ -498,6 +498,17 @@ describe('controlled live group-size UI actions', () => {
     expect(f.api.patchLive).not.toHaveBeenCalled(); expect(f.api.lockLive).not.toHaveBeenCalled()
   })
 
+  it('opens and reopens the local AppID tab without starting, connecting or stopping any session', async () => {
+    const local = { state: vi.fn(), inspect: vi.fn(), start: vi.fn(), stop: vi.fn(), onChange: vi.fn(() => () => {}) }
+    const f = await fixture(state(), local as LocalAppSimulationApi)
+    for (const tab of ['Local AppID simulation', 'Live game status', 'Local AppID simulation']) await f.click(tab)
+    expect(f.button('Local AppID simulation')['aria-selected']).toBe(true)
+    const panel = elements(f.root()).find(node => node.type === LocalAppSimulationPanel)
+    expect(panel?.props.api).toBe(local)
+    for (const fn of [f.api.connectLocal, f.api.connectWithToolbox, f.api.play, f.api.stop, f.api.logout,
+      local.inspect, local.start, local.stop]) expect(fn).not.toHaveBeenCalled()
+  })
+
   it('saves the local simulation group count as a draft integer without a group identity', async () => {
     const localApi = { state: vi.fn(), inspect: vi.fn(), start: vi.fn(), stop: vi.fn(), onChange: vi.fn(() => () => {}) } as LocalAppSimulationApi
     const f = await fixture(state(), localApi); await f.click('Local AppID simulation')

@@ -1,17 +1,19 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { AppEvent, AuthStartResult } from '../../../shared/types'
+import type { AccountView, AppEvent, AuthStartResult } from '../../../shared/types'
+import { localizeMessage } from '../../../shared/localization'
 import { unwrap } from '../ui'
 import { useI18n } from '../i18n'
 
 interface LoginModalProps {
   open: boolean
+  target?: Pick<AccountView, 'steamId' | 'displayName'>
   onClose(): void
   onSuccess(): Promise<void>
 }
 
-export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React.JSX.Element | null {
-  const { t } = useI18n()
+export function LoginModal({ open, target, onClose, onSuccess }: LoginModalProps): React.JSX.Element | null {
+  const { t, language } = useI18n()
   const [mode, setMode] = useState<'qr' | 'credentials'>('qr')
   const [qrImage, setQrImage] = useState<string | null>(null)
   const [accountName, setAccountName] = useState('')
@@ -81,7 +83,7 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
       setQrImage(null)
       setGuardCode('')
       setBusy(false)
-      setError(event.message)
+      setError(localizeMessage(event.message, language))
       setStatus(modeRef.current === 'qr'
         ? t('旧二维码已失效，请刷新二维码后重新扫码', 'The previous QR code is no longer valid; refresh before scanning again') : '')
     }
@@ -125,7 +127,7 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
     try {
       await cancellation
       if (!current()) return
-      const result = unwrap(await window.steamCommenter.startQrLogin())
+      const result = unwrap(await window.steamCommenter.startQrLogin(target?.steamId))
       if (!current()) { await cancelLogin(result.loginId); return }
       acceptAttempt(result)
       if (!current() || completingRef.current) return
@@ -151,6 +153,8 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
     openRef.current = true
     modeRef.current = 'qr'
     setMode('qr')
+    setAccountName('')
+    setPassword('')
     setAuth(null)
     setError(null)
     setGuardCode('')
@@ -163,7 +167,7 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
     }
     // The modal intentionally creates a fresh login attempt only when it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [open, target?.steamId])
 
   useEffect(() => {
     if (!open) return
@@ -204,7 +208,7 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
     setStatus(t('正在登录 Steam...', 'Signing in to Steam...'))
     try {
       const result = unwrap(
-        await window.steamCommenter.startCredentialsLogin(accountName.trim(), password)
+        await window.steamCommenter.startCredentialsLogin(accountName.trim(), password, target?.steamId)
       )
       if (!current()) { await cancelLogin(result.loginId); return }
       setPassword('')
@@ -288,8 +292,9 @@ export function LoginModal({ open, onClose, onSuccess }: LoginModalProps): React
         <button className="modal-close" onClick={close} aria-label={t('关闭', 'Close')}>
           ×
         </button>
-        <p className="eyebrow">ADD STEAM ACCOUNT</p>
         <h2>{t('连接 Steam 账号', 'Connect a Steam account')}</h2>
+        {target && <p>{t('请用以下账号确认 Steam 社区授权', 'Authorize Steam Community with this account')}<br />
+          <strong>{target.displayName}</strong> · <code>{target.steamId}</code></p>}
         <div className="segmented">
           <button className={mode === 'qr' ? 'active' : ''} onClick={() => void switchMode('qr')}>
             {t('手机扫码', 'Scan QR code')}

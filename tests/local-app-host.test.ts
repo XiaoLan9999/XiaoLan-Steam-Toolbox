@@ -1,12 +1,13 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { LocalAppHostBroker } from '../src/main/local-app-simulation'
+import { LocalAppHostBroker, LocalAppSimulationService } from '../src/main/local-app-simulation'
 import { richPresenceContract } from '../src/shared/rich-presence-contract'
 
 interface Metadata { architecture: string; fileName: string; bytes: number; sha256: string }
@@ -57,7 +58,7 @@ describe('local app host build and static ABI safety', () => {
     expect(code).toContain('SteamPublicProfile.TrySelect(binding.Hash, out profile)'); expect(code).toContain('SteamPublicProfile.IsSupported(Hash)')
     for (const method of ['SteamId', 'SetPresence', 'SubscribedApp', 'SendMethod']) expect(code).toContain(`SteamPublicMethod.${method}`)
     const idleGuard = code.slice(code.indexOf('public void CheckLiveness()'), code.indexOf('public bool Set(string key, string value)'))
-    expect(idleGuard).toContain('binding.Check()')
+    expect(idleGuard).toContain('binding.CheckLiveness()')
     for (const method of ['loggedOn(', 'steamId(', 'appId(', 'licensed(']) expect(idleGuard).not.toContain(method)
     expect(code).toContain('api.CheckLiveness(); nextGuard = clock.ElapsedMilliseconds + 1000')
     expect(code).toContain('input.Changed.WaitOne(wait)')
@@ -109,6 +110,52 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('managed 
     expect(result.frames[0]).toEqual({ v: 1, requestId: 'startup', op: 'ready', ok: true, acceptedKeys: [], mayHaveWritten: false, identityMatch: true, appMatch: true, licensed: true, selectedInterfaces: { client: 'SteamClient021', user: 'SteamUser023', friends: 'SteamFriends018', utils: 'SteamUtils010', apps: 'STEAMAPPS_INTERFACE_VERSION008' } })
     expect(result.frames[1]).toMatchObject({ op: 'pong', requestId: '1' }); expect(result.frames[2]).toMatchObject({ op: 'stopped' })
   })
+  it('keeps the compiled helper across an offline interval and resumes on its verified heartbeat', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const account = { id: 'fixture-account', steamId: '76561198000000001' }
+    const context = { appId: 0, activeAppIds: [], steamId: account.steamId, steamPid: 11, steamStartTicks: '123',
+      steamExe: 'D:/fixture/steam.exe', ownerPid: 22, ownerStartTicks: '456' }
+    const frames = new EventEmitter()
+    const spawnHelper = vi.fn(() => {
+      const child = spawn(fixture, ['--test-fake', 'broker-reconnect'], { windowsHide: true, stdio: 'pipe' })
+      children.add(child)
+      child.once('close', () => children.delete(child))
+      createInterface({ input: child.stdout }).on('line', line => {
+        const frame = JSON.parse(line)
+        if (frame.op === 'pong') frames.emit('pong', frame)
+      })
+      return child
+    })
+    const broker = new LocalAppHostBroker({ getWorkerPath: () => fixture, spawn: spawnHelper,
+      discover: async () => ({ worker: fixture, clientDll: 'D:/fixture/steamclient64.dll', clientSha256: 'a'.repeat(64) }) })
+    const remotePresence = vi.fn(async () => ({ inGame: true as const, appId: 42 }))
+    const service = new LocalAppSimulationService({ getWorkerPath: () => fixture, getActiveAccount: () => account,
+      readContext: async () => context, readMonitorContext: async () => context, readPlayingPresence: remotePresence, host: broker })
+    const action = { accountId: account.id, sessionId: service.state().sessionId, appId: 1329410 }
+    async function heartbeat() {
+      const response = once(frames, 'pong')
+      await vi.advanceTimersByTimeAsync(5000)
+      await response
+    }
+    try {
+      await service.start({ ...action, playSessionPolicy: 'prefer-local' })
+      await heartbeat()
+      expect(service.state()).toMatchObject({ status: 'running', connectionPending: true })
+      await expect(service.start({ ...action, groupSize: 2 })).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+      await heartbeat()
+      expect(service.state().connectionPending).toBe(true)
+      await heartbeat()
+      expect(service.state()).toMatchObject({ status: 'running', sessionId: action.sessionId, appId: action.appId })
+      expect(service.state().connectionPending).toBeFalsy()
+      expect((await broker.read(() => true)).fields.fixture_writes).toBe('0')
+      expect(spawnHelper).toHaveBeenCalledTimes(1)
+      expect(remotePresence).not.toHaveBeenCalled()
+      expect((await service.stop(action)).status).toBe('idle')
+    } finally {
+      vi.useRealTimers()
+      await service.shutdown()
+    }
+  })
   it('keeps idle ownership checks separate from full command checks and never writes while idle', async () => {
     const child = spawn(fixture, ['--test-fake', 'guard-budget'], { windowsHide: true, stdio: 'pipe' }); children.add(child)
     const frames: Array<Record<string, any>> = []; let buffer = ''
@@ -141,6 +188,30 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('managed 
     const fresh = run('full-after-start', [rpc('apply', 'apply', { changes: { desc: 'Must not be written' } })])
     expect(fresh.status).not.toBe(0)
     expect(fresh.frames.find(frame => frame.op === 'error')).toMatchObject({ requestId: 'apply', code: 'LOCAL_APP_IDENTITY_MISMATCH', acceptedKeys: [], mayHaveWritten: false })
+  })
+  it.each(['registry-reconnect', 'logged-off-reconnect'])('holds the same worker across %s without writing or replaying a rejected command', mode => {
+    const { status, frames } = run(mode, [
+      rpc('offline', 'ping'), rpc('blocked-apply', 'apply', { changes: { desc: 'Discard this request' } }),
+      rpc('blocked-read', 'read'), rpc('blocked-catalog', 'catalog', { language: 'english' }),
+      rpc('reconnected', 'ping'), rpc('after', 'read'),
+      rpc('manual', 'apply', { changes: { desc: 'Requested after reconnect' } }), rpc('final', 'read'), rpc('stop', 'stop')
+    ])
+    expect(status).toBe(0)
+    expect(frames.filter(frame => frame.op === 'ready')).toHaveLength(1)
+    expect(frames.find(frame => frame.requestId === 'offline')).toMatchObject({ op: 'pong', ok: true, contextAvailable: false, mayHaveWritten: false })
+    for (const id of ['blocked-apply', 'blocked-read', 'blocked-catalog']) {
+      expect(frames.find(frame => frame.requestId === id)).toMatchObject({ op: 'error', ok: false, code: 'LOCAL_APP_CONTEXT_UNAVAILABLE', contextAvailable: false, mayHaveWritten: false, acceptedKeys: [] })
+    }
+    const healthy = frames.find(frame => frame.requestId === 'reconnected')
+    expect(healthy).toMatchObject({ op: 'pong', ok: true }); expect(healthy).not.toHaveProperty('contextAvailable')
+    expect(frames.find(frame => frame.requestId === 'after')?.fields).toMatchObject({ fixture_writes: '0', desc: 'Fixture baseline' })
+    expect(frames.find(frame => frame.requestId === 'final')?.fields).toMatchObject({ fixture_writes: '1', desc: 'Requested after reconnect' })
+  })
+  it.each(['different-account-pid-unknown', 'different-pid-account-unknown'])('stops on a confirmed change even with incomplete registry evidence (%s)', mode => {
+    const { status, frames } = run(mode, [rpc('apply', 'apply', { changes: { desc: 'Never write this' } })])
+    expect(status).toBe(70)
+    expect(frames.find(frame => frame.op === 'error')).toMatchObject({ code: 'LOCAL_APP_CONTEXT_CHANGED', requestId: 'invalid', mayHaveWritten: false, acceptedKeys: [] })
+    expect(frames.some(frame => frame.op === 'applied')).toBe(false)
   })
   it.each(['stop', 'eof'] as const)('wakes idle input on %s without waiting for lease expiry', async mode => {
     const child = spawn(fixture, ['--test-fake', 'success'], { windowsHide: true, stdio: 'pipe' }); children.add(child)
@@ -215,7 +286,7 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('managed 
   })
   it.each([
     ['owned', false, false, false, 2, 2], ['remove', false, false, false, 2, 2],
-    ['external', true, true, true, 0, 0], ['conflict', true, true, true, 1, 1], ['context', true, true, false, 1, 1],
+    ['external', true, true, true, 0, 0], ['conflict', true, true, true, 1, 1], ['context', true, true, false, 1, 1], ['offline', true, true, false, 1, 1],
     ['reject-size', false, false, false, 2, 2], ['appearance', true, false, true, 0, 0], ['replacement', true, false, true, 1, 0]
   ])('cleans private owned state safely on %s without changing unrelated RP', (mode, groupPresent, sizePresent, externalPreserved, groupWrites, sizeWrites) => {
     const result = spawnSync(fixture, ['--test-group-cleanup', String(mode)], { windowsHide: true, encoding: 'utf8', timeout: 4000 })
@@ -230,10 +301,11 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('managed 
     expect(result.frames.some(frame => frame.op === 'applied')).toBe(false)
   })
   it.each([
-    ['reject-second', 'LOCAL_APP_SET_REJECTED'], ['context-after-write', 'LOCAL_APP_CONTEXT_CHANGED']
+    ['reject-second', 'LOCAL_APP_SET_REJECTED'], ['context-after-write', 'LOCAL_APP_CONTEXT_CHANGED'], ['offline-after-write', 'LOCAL_APP_CONTEXT_UNAVAILABLE']
   ])('reports partial/uncertain writes for %s and never retries', (mode, code) => {
     const result = run(mode, [rpc('1', 'apply', { changes: { desc: 'One', status: 'Two', steam_display: '#Fixture' } })])
     expect(result.status).not.toBe(0); expect(result.frames[1]).toMatchObject({ code, acceptedKeys: ['desc'], mayHaveWritten: true })
+    expect(result.frames[1]).not.toHaveProperty('contextAvailable')
   })
   it.each(['release-user-failed', 'release-pipe-failed', 'unload-failed', 'release-user-exception', 'release-pipe-exception', 'unload-exception'])('continues all release steps after %s and reports false cleanup', mode => {
     const result = run(mode, [rpc('1', 'stop')]); expect(result.status).toBe(74)

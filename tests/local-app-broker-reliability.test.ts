@@ -12,6 +12,7 @@ const CONTEXT: LocalAppSimulationContext = {
   ownerStartTicks: '638965000000000002'
 }
 const READ = { fields: {}, keyCount: 0, localizedString: null, verificationSource: 'local-cache' }
+const OFFLINE = { op: 'error', ok: false, contextAvailable: false, code: 'LOCAL_APP_CONTEXT_UNAVAILABLE', acceptedKeys: [], mayHaveWritten: false }
 const INTERFACES = { client: 'SteamClient021', user: 'SteamUser023', friends: 'SteamFriends018', utils: 'SteamUtils010', apps: 'STEAMAPPS_INTERFACE_VERSION008' }
 const cleanups: Array<() => Promise<void>> = []
 
@@ -24,6 +25,7 @@ class Child extends EventEmitter {
   autoClose = true
   autoRead = true
   autoPong = true
+  response?: (request: Record<string, unknown>) => Record<string, unknown> | undefined
   killed = 0
   constructor() {
     super()
@@ -35,7 +37,7 @@ class Child extends EventEmitter {
       queueMicrotask(() => this.frame({ v: 1, requestId: request.requestId,
         op: request.op === 'ping' ? 'pong' : request.op === 'apply' ? 'applied' : request.op,
         ok: true, acceptedKeys: Object.keys((request.changes as object | undefined) ?? {}),
-        mayHaveWritten: request.op === 'apply', ...(request.op === 'read' ? READ : {}) }))
+        mayHaveWritten: request.op === 'apply', ...(request.op === 'read' ? READ : {}), ...this.response?.(request) }))
     })
   }
   frame(value: object) { this.stdout.write(JSON.stringify(value) + '\n') }
@@ -74,6 +76,92 @@ afterEach(async () => {
 })
 
 describe('long-running local AppID broker reliability', () => {
+  it('keeps a single lease through repeated offline pongs and opens RPCs only after a verified pong', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.begin()
+    const child = f.children[0]!
+    const availability = vi.fn()
+    f.broker.onConnectionAvailability(availability)
+    child.response = request => request.op === 'ping' ? { contextAvailable: false } : undefined
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(availability.mock.calls).toEqual([[false]])
+    expect(child.commands.map(c => c.op)).toEqual(['read', ...Array(12).fill('ping')])
+    await expect(f.broker.read(() => true)).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    await expect(f.broker.apply({ desc: 'manual edit' }, () => true)).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    await expect(f.broker.catalog('english', () => true)).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    child.response = undefined
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(availability.mock.calls).toEqual([[false], [true]])
+    await expect(f.broker.read(() => true)).resolves.toMatchObject({ fields: {}, verificationSource: 'local-cache' })
+    expect(child.commands.map(c => c.op)).toEqual(['read', ...Array(13).fill('ping'), 'read'])
+    expect(f.exited).not.toHaveBeenCalled()
+    expect(f.spawn).toHaveBeenCalledOnce()
+  })
+
+  it('does not send a queued apply when the in-flight heartbeat reports an outage', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.begin()
+    const child = f.children[0]!
+    child.autoPong = false
+    await vi.advanceTimersByTimeAsync(5_000)
+    const lastPing = child.commands.at(-1)!
+    const queued = f.broker.apply({ desc: 'queued edit' }, () => true)
+    child.frame({ v: 1, requestId: lastPing.requestId, op: 'pong', ok: true, acceptedKeys: [], mayHaveWritten: false, contextAvailable: false })
+    await expect(queued).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    expect(child.commands.map(command => command.op)).toEqual(['read', 'ping'])
+    expect(f.exited).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'apply', 'catalog'])('rejects just one explicitly unverified pre-write %s and never replays it', async op => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.begin()
+    const child = f.children[0]!
+    child.response = request => request.op === op ? OFFLINE : undefined
+    const available = vi.fn()
+    f.broker.onConnectionAvailability(available)
+    const action = op === 'apply' ? f.broker.apply({ desc: 'edit' }, () => true)
+      : op === 'catalog' ? f.broker.catalog('english', () => true) : f.broker.read(() => true)
+    await expect(action).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    expect(available.mock.calls).toEqual([[false]])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(available.mock.calls).toEqual([[false], [true]])
+    expect(child.commands.map(c => c.op)).toEqual(['read', op, 'ping'])
+    expect(f.exited).not.toHaveBeenCalled()
+  })
+
+  it('retires when Steam accepted a write and its separate readback loses the context', async () => {
+    const f = fixture()
+    await f.begin()
+    const child = f.children[0]!
+    child.response = request => request.op === 'read' ? OFFLINE : undefined
+    await expect(f.broker.apply({ desc: 'edit' }, () => true)).rejects.toMatchObject({ code: 'LOCAL_APP_SET_REJECTED' })
+    expect(f.exited).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'LOCAL_APP_SET_REJECTED' }))
+    expect(child.commands.map(c => c.op)).toEqual(['read', 'apply', 'read', 'stop'])
+  })
+
+  it.each([
+    { contextAvailable: undefined }, { mayHaveWritten: true }, { acceptedKeys: ['desc'], mayHaveWritten: true },
+    { code: 'LOCAL_APP_IDENTITY_MISMATCH' }, { requestId: 'invalid' }
+  ])('keeps ambiguous or terminal native errors fatal %j', async patch => {
+    const f = fixture()
+    await f.begin()
+    const child = f.children[0]!
+    child.response = () => ({ ...OFFLINE, ...patch })
+    await expect(f.broker.apply({ desc: 'edit' }, () => true)).rejects.toThrow()
+    expect(f.exited).toHaveBeenCalledOnce()
+    expect(child.commands.map(c => c.op)).toEqual(['read', 'apply', 'stop'])
+  })
+
+  it('requires a verified initial read before the worker may survive a disconnection', async () => {
+    const f = fixture({}, child => { child.response = () => OFFLINE; child.ready() })
+    await expect(f.begin()).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    expect(f.exited).toHaveBeenCalledOnce()
+    expect(f.children[0]!.commands.map(c => c.op)).toEqual(['read', 'stop'])
+  })
+
   it('pins a verified compatibility receipt before spawning a new-version helper', async () => {
     const receipt = { profilePath: 'D:/synthetic/approved-profile.json', profileSha256: 'b'.repeat(64) }
     const resolveCompatibility = vi.fn(async () => receipt)

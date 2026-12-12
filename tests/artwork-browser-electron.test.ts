@@ -17,6 +17,68 @@ it('runs the embedded artwork workflow in a real isolated Electron view without 
     const result = join(directory, 'result.json')
     await build({ entryPoints: [resolve('src/main/artwork-browser.ts')], outfile: bundle,
       bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'silent' })
+    const renderer = join(directory, 'restore.js')
+    await build({ stdin: { contents: `
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { ArtworkToolsPanel } from './src/renderer/src/components/ArtworkToolsPanel'
+import { createRendererEnergySaver } from './src/renderer/src/energy-saving'
+window.exerciseRestore = async () => {
+  const check = (value, label) => { if (!value) throw Error(label) }
+  const account = { id: 'fixture', sessionState: 'authenticated', displayName: 'Fixture' }
+  const bounds = []
+  window.steamCommenter = {
+    getArtworkToolState: async () => ({ ok: true, data: { tool: 'upload', accountId: account.id, phase: 'ready' } }),
+    setArtworkToolBounds: async value => { bounds.push(value) },
+    closeArtworkTool: async () => {}, cancelProfileBackgroundLoad: async () => {}, onEvent: () => () => {}
+  }
+  window.IS_REACT_ACT_ENVIRONMENT = true
+  const root = createRoot(document.querySelector('main'))
+  const render = (visible, user = account) => act(async () => {
+    root.render(<ArtworkToolsPanel visible={visible} account={user} />)
+  })
+  let hidden = false
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' })
+  const saver = createRendererEnergySaver()
+  const focus = () => window.dispatchEvent(new Event('focus'))
+  await render(true)
+  const host = document.querySelector('[data-artwork-host]')
+  host.getBoundingClientRect = () => new DOMRect(30, 40, 320, 200)
+  // Simulate the main process clearing the bounds while the host keeps its size.
+  // No resize, observer callback or animation frame occurs during these events.
+  bounds.length = 0
+  hidden = true
+  document.dispatchEvent(new Event('visibilitychange'))
+  focus()
+  check(!bounds.length, 'showed artwork while hidden')
+  hidden = false
+  document.dispatchEvent(new Event('visibilitychange'))
+  check(bounds.at(-1)?.width === 320, 'visibility restore lost unchanged bounds')
+  for (const wake of [focus, () => window.dispatchEvent(new Event('pageshow')), () => {
+    saver.update(true, true)
+    saver.update(true, false)
+  }]) {
+    bounds.length = 0
+    wake()
+    check(bounds.at(-1)?.height === 200, 'foreground event failed to restore artwork synchronously')
+  }
+  await render(false)
+  focus()
+  await new Promise(done => requestAnimationFrame(done))
+  check(bounds.at(-1) === null, 'stale frame resurfaced artwork over a dialog')
+  await render(true)
+  await render(true, { ...account, id: 'different' })
+  bounds.length = 0
+  focus()
+  await new Promise(done => requestAnimationFrame(done))
+  check(!bounds.some(Boolean), 'restored artwork from a different account')
+  await act(async () => root.unmount())
+  saver.dispose()
+  delete document.visibilityState
+  delete window.steamCommenter
+}
+`, resolveDir: resolve('.'), loader: 'tsx' }, outfile: renderer, bundle: true, platform: 'browser',
+      format: 'iife', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'silent' })
     await writeFile(script, String.raw`
 const assert = require('node:assert/strict');
 const { writeFileSync, readFileSync, existsSync } = require('node:fs');
@@ -72,6 +134,9 @@ app.whenReady().then(async () => {
     webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true, backgroundThrottling: false } });
   await parent.loadURL('data:text/html,<main>Local toolbox fixture</main>');
   checkpoint('parent-ready');
+  await parent.webContents.executeJavaScript(readFileSync(${JSON.stringify(renderer)}, 'utf8'));
+  await parent.webContents.executeJavaScript('window.exerciseRestore()');
+  checkpoint('artwork-bounds-restored');
   let cookieLookups = 0;
   const changes = [];
   browser = new ArtworkBrowser({ parent,

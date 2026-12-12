@@ -1,11 +1,19 @@
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { initializeProfileDirectory } from './profile-paths'
 import { copyFile, lstat, realpath, rename, unlink } from 'node:fs/promises'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, safeStorage, shell, Tray } from 'electron'
 import { BatchQueue } from './batch-queue'
 import { CommentScanQueue } from './comment-scan-queue'
 import { SecretCipher, SqliteStore } from './store'
+import { ListSync } from './list-sync'
+import { ToolboxCloudClient } from './toolbox-cloud-client'
+import { ToolboxCloudProfile } from './toolbox-cloud-profile'
+import { registerToolboxCloud } from './toolbox-cloud-ipc'
+import { ToolboxSteamLinks } from './toolbox-steam-links'
+import { readReviewSyncLists } from './list-sync-store'
+import type { ListSyncTarget } from '../shared/list-sync'
 import { applyPendingDataImport, discardPreparedDataImport, prepareDataImport, queueDataImport, type PreparedDataImport } from './data-import'
 import { SteamService, publicErrorMessage } from './steam-service'
 import { createSteamNetworkSession } from './steam-network-session'
@@ -19,6 +27,7 @@ import { createLiveNativeContextDetector } from './native-context-strategy'
 import { createVerifiedNativeContextDetector } from './native-context-resolver'
 import { readLocalSimulationContext } from './simulation-local-context'
 import { LocalAppSimulationService } from './local-app-simulation'
+import { readLocalAppPlayingPresence } from './local-app-playing-presence'
 import { StatusCopyService } from './status-copy-service'
 import { ToolboxStatusCopyBackend } from './status-copy-toolbox'
 import { AsfStatusCopyBackend } from './status-copy-asf'
@@ -62,7 +71,7 @@ import { PersonaLockService } from './persona-lock-service'
 import { connectNativePersona, hasNativePersonaWork, shutdownNativePersonaSessions } from './persona-lock-client'
 import type { PersonaLockAction, PersonaLockStart } from '../shared/persona-lock'
 import { SteamCachedAccountsService } from './steam-cached-accounts'
-import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount } from './steam-cached-accounts-runtime'
+import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount, launchSteamAccountChooser, assertSteamCachedGamesIdle } from './steam-cached-accounts-runtime'
 import { createSteamCachedSwitchRuntime } from './steam-cached-switch-runtime'
 import { isSteamCachedAccountQuickAction, type SteamCachedAccountSwitch, type SteamCachedAccountAction, type SteamCachedAccountActionResult, type SteamCachedAccountsSnapshot } from '../shared/steam-cached-accounts'
 import { createStaticSteamAvatarCache, publishSteamProfileShortcut, steamProfileShortcutTarget } from './steam-cache-profile-tools'
@@ -93,6 +102,7 @@ import {
 } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
+let cloudProfile: ToolboxCloudProfile | undefined
 let store: SqliteStore
 let steam: SteamService
 let gameStatus: GameStatusService
@@ -154,9 +164,12 @@ let windowEnergySaver: ReturnType<typeof createWindowEnergySaver> | undefined
 let energySavingActive = false
 const backgroundUiEvents = new BackgroundUiEvents()
 const resumeUpdateChecks = (): void => updateScheduler?.resume()
+const wakeMainWindow = (): void => windowEnergySaver?.wake()
 const stopUpdateChecks = (): void => {
   updateScheduler?.shutdown()
   powerMonitor.removeListener('resume', resumeUpdateChecks)
+  powerMonitor.removeListener('resume', wakeMainWindow)
+  powerMonitor.removeListener('unlock-screen', wakeMainWindow)
 }
 const updatePackageKind: UpdatePackageKind = process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'setup'
 const quitDrain = new QuitDrain({
@@ -178,26 +191,27 @@ const quitDrain = new QuitDrain({
   onSettled: () => app.quit()
 })
 
-// Retain the existing account database if Electron uses the renamed product name.
-if ([APP_NAME_ZH, APP_NAME_EN].includes(app.getName())) {
-  const existingDataDirectory = join(app.getPath('appData'), 'steam-friend-commenter')
-  mkdirSync(existingDataDirectory, { recursive: true })
-  app.setPath('userData', existingDataDirectory)
+// Resolve the stable storage identity (or explicit isolated profile) before locking or opening data.
+let hasSingleInstanceLock = false
+try {
+  hasSingleInstanceLock = initializeProfileDirectory(app)
+} catch {
+  dialog.showErrorBox(APP_NAME_ZH,
+    '无法打开工具箱数据目录，请检查目录权限；--user-data-dir 必须指定完整的绝对目录。\n' +
+    'The data directory could not be opened. Check its permissions; --user-data-dir requires a fully qualified absolute directory.')
 }
-
-const hasSingleInstanceLock = app.requestSingleInstanceLock()
 if (!hasSingleInstanceLock) app.quit()
 
 app.on('second-instance', (_event, commandLine) => {
   if (!mainWindow) return
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.show()
-  mainWindow.focus()
+  showMainWindow()
   pendingSteamShortcut = steamProfileShortcutTarget(commandLine)
   void runPendingSteamShortcut()
 })
 
 app.whenReady().then(async () => {
+  // quit() can race an already-resolving ready promise. A losing/failed instance must never open data.
+  if (!hasSingleInstanceLock || shuttingDown) return
   try {
     mkdirSync(app.getPath('userData'), { recursive: true })
     await applyPendingDataImport(app.getPath('userData'))
@@ -209,6 +223,8 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
+  // A quit request may have arrived while checking a pending import.
+  if (shuttingDown) return
   store = new SqliteStore(
     join(app.getPath('userData'), 'steam-friend-commenter.sqlite3'),
     createSecretCipher()
@@ -217,6 +233,7 @@ app.whenReady().then(async () => {
   const emit = (event: AppEvent): void => {
     if (shuttingDown) return
     if (event.type === 'authFinished') {
+      cloudProfile?.resetLists()
       gameStatus?.invalidate()
       void localAppSimulation?.invalidate('web-login').catch(() => {})
       void statusCopy?.invalidate().catch(() => {})
@@ -292,6 +309,8 @@ app.whenReady().then(async () => {
     draftPath: join(app.getPath('userData'), 'game-status-drafts.json')
   })
   localAppSimulation = new LocalAppSimulationService({
+    readPlayingPresence: readLocalAppPlayingPresence,
+    hasFollowSession: () => statusCopy?.hasSessionWork() === true,
     resolveCompatibility: resolveSteamCompatibility,
     isCompatibilityRevoked: isSteamCompatibilityRevoked,
     getWorkerPath: () => app.isPackaged
@@ -308,7 +327,6 @@ app.whenReady().then(async () => {
       if (state.live?.patchActive || state.liveLock && state.liveLock.status !== 'stopped') {
         throw new DomainError('LOCAL_APP_LIVE_RESTORE_REQUIRED', '请先解除真实游戏锁定并安全恢复，再启动本机模拟。')
       }
-      await statusCopy?.invalidate()
       await gameStatus.retireConnection()
     },
     onChange: state => emit({ type: 'localAppSimulationChanged', state }),
@@ -445,7 +463,8 @@ app.whenReady().then(async () => {
   })
   cachedAccounts = new SteamCachedAccountsService({ getSteamPath: readSteamCachedRoot, runtime: createSteamCachedSwitchRuntime(), cipher: createSecretCipher(),
     recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: readSteamAutoLogin,
-    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch
+    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, launchChooser: launchSteamAccountChooser,
+    assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch, assertGamesIdle: assertSteamCachedGamesIdle
   })
   screenshotImageAdapter = new ScreenshotBrowserImageAdapter()
   screenshotService = new SteamScreenshotService({ imageAdapter: screenshotImageAdapter,
@@ -515,6 +534,8 @@ app.whenReady().then(async () => {
     check: () => updater.checkForUpdates()
   })
   powerMonitor.on('resume', resumeUpdateChecks)
+  powerMonitor.on('resume', wakeMainWindow)
+  powerMonitor.on('unlock-screen', wakeMainWindow)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -574,6 +595,7 @@ app.on('before-quit', (event) => {
   }
   if (authenticatorFileOperations === 0 && !exportInProgress && !screenshotImportInProgress && (!dataImportInProgress || dataImportQueued)) {
     shuttingDown = true
+    cloudProfile?.reset()
     if (!nativePresenceForQuit || quitDrain.settled) return
     event.preventDefault()
     void quitDrain.begin().catch(() => {})
@@ -594,6 +616,7 @@ function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); return }
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show(); mainWindow.focus()
+  wakeMainWindow()
 }
 
 function ensureTray(): boolean {
@@ -621,9 +644,14 @@ function ensureTray(): boolean {
 }
 
 function getWindowUiState(): WindowUiState {
+  // A renderer can miss a foreground IPC during restore. Reconcile native
+  // flags before replying, even if heavy snapshot updates are still suspended.
+  windowEnergySaver?.refresh()
   return {
     maximized: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized(),
     focused: !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+    energySavingEnabled: store.getEnergySavingEnabled(),
+    energySavingActive,
     language: store.getLanguage()
   }
 }
@@ -674,6 +702,10 @@ function createWindow(): void {
     record: event => diagnostics?.rendererEvent(event),
     hideEmbeddedView: () => { if (mainWindow === artworkWindow) artworkBrowser?.setBounds(null) }
   })
+  const publishEnergy = (): void => {
+    if (mainWindow !== artworkWindow || shuttingDown || artworkWindow.isDestroyed() || artworkWindow.webContents.isDestroyed()) return
+    artworkWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled: store.getEnergySavingEnabled(), active: energySavingActive } satisfies AppEvent)
+  }
   const energySaver = createWindowEnergySaver({
     window: artworkWindow,
     enabled: () => store.getEnergySavingEnabled(),
@@ -681,10 +713,10 @@ function createWindow(): void {
       if (mainWindow !== artworkWindow) return
       energySavingActive = active
       backgroundUiEvents.setBackground(active)
-      artworkBrowser?.setEnergySaving(active)
-      if (shuttingDown || artworkWindow.isDestroyed()) return
-      artworkWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled: store.getEnergySavingEnabled(), active } satisfies AppEvent)
+      try { artworkBrowser?.setEnergySaving(active) } catch { /* A detached child must not block the parent. */ }
+      publishEnergy()
     },
+    onForeground: publishEnergy,
     compact: () => { screenshotImageAdapter?.releaseIdleWorker() }
   })
   windowEnergySaver = energySaver
@@ -713,7 +745,7 @@ function createWindow(): void {
     screenshotImageAdapter?.closeWorker()
   })
 
-  mainWindow.once('ready-to-show', () => { mainWindow?.show(); void runPendingSteamShortcut() })
+  mainWindow.once('ready-to-show', () => { mainWindow?.show(); energySaver.wake(); void runPendingSteamShortcut() })
   mainWindow.webContents.session.on('will-download', (_event, item, contents) => {
     if (contents.id !== mainWindow?.webContents.id || !item.getURL().startsWith('blob:') ||
       item.getMimeType() !== 'image/png') return
@@ -724,7 +756,11 @@ function createWindow(): void {
     })
   })
   const closeController = createWindowCloseController({
-    mode: () => store.getWindowCloseMode(), save: mode => { store.setWindowCloseMode(mode); artworkWindow.webContents.send('app:event', { type: 'snapshotChanged' }) }, ensureTray,
+    mode: () => store.getWindowCloseMode(), save: mode => {
+      store.setWindowCloseMode(mode)
+      cloudProfile?.changed('settings')
+      artworkWindow.webContents.send('app:event', { type: 'snapshotChanged' })
+    }, ensureTray,
     isQuitting: () => shuttingDown || quitDrain.settled,
     hide: () => artworkWindow.hide(), quit: () => app.quit(),
     unavailable: () => { if (!shuttingDown && !artworkWindow.isDestroyed()) { artworkWindow.show(); void dialog.showMessageBox(artworkWindow, { type: 'info', message: store.getLanguage() === 'en' ? 'The background tray is unavailable; the window was kept open' : '系统托盘暂不可用，窗口已保留打开' }).catch(() => {}) } },
@@ -806,6 +842,56 @@ function createWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  const assertReady = (): void => {
+    if (shuttingDown || installInProgress || dataImportInProgress)
+      throw new DomainError('LIST_SYNC_BUSY', '工具箱正在退出、更新或导入数据，请稍后重试')
+  }
+  const requireOwner = (accountId: string): string => {
+    assertReady()
+    requireTaskAccount(accountId)
+    const owner = store.getAccount(accountId)?.steamId
+    if (!owner) throw new DomainError('ACCOUNT_NOT_ACTIVE', '请先选择要同步名单的账号')
+    return owner
+  }
+  const changed = (): void => {
+    if (!shuttingDown && mainWindow && !mainWindow.isDestroyed())
+      mainWindow.webContents.send('app:event', { type: 'snapshotChanged' } satisfies AppEvent)
+  }
+  const cloudClient = new ToolboxCloudClient({ userData: app.getPath('userData'), cipher: createSecretCipher(), requireLink: true })
+  cloudProfile = new ToolboxCloudProfile({ client: cloudClient, store, assertReady, requireOwner, onStatusChanged: changed,
+    afterSettingsApplied: () => {
+      nativeTheme.themeSource = store.getTheme()
+      mainWindow?.setBackgroundColor(store.getTheme() === 'dark' ? '#101820' : '#f3f6f7')
+      publishWindowUiState()
+      windowEnergySaver?.refresh()
+    }
+  })
+  registerToolboxCloud(handle, cloudClient, cloudProfile)
+  const steamLinks = new ToolboxSteamLinks({
+    client: cloudClient, steam, requireOwner, assertReady,
+    resetLists: steamId => {
+      const activeId = store.getActiveAccountId()
+      if (activeId && store.getAccount(activeId)?.steamId === steamId) cloudProfile?.resetLists()
+    }
+  })
+  handle('cloud:steamLinks', (sessionId: string) => steamLinks.list(sessionId))
+  handle('cloud:bindSteam', (sessionId: string, accountId: string) => steamLinks.bind(sessionId, accountId))
+  handle('cloud:unbindSteam', (sessionId: string, steamId: string) => steamLinks.unbind(sessionId, steamId))
+  const listSync = new ListSync({
+    requireOwner,
+    exportLists: id => store.exportSyncLists(id),
+    mergeLists: (id, document) => store.mergeSyncLists(id, document),
+    // An explicitly isolated profile must never import lists from the real Windows profile.
+    readReview: owner => app.commandLine.hasSwitch('user-data-dir') ? null : readReviewSyncLists(app.getPath('appData'), owner)
+  })
+  handle('listSync:inspect', (target: ListSyncTarget) => listSync.remote('inspect', target))
+  handle('listSync:upload', (target: ListSyncTarget, revision: string | null) => listSync.remote('upload', target, revision))
+  handle('listSync:download', (target: ListSyncTarget, revision: string | null) => listSync.remote('download', target, revision))
+  handle('listSync:inspectReview', (id: string) => listSync.review(id))
+  handle('listSync:importReview', (id: string, revision: string) => {
+    if (typeof revision !== 'string') throw new DomainError('LIST_SYNC_REVIEW_CHANGED', '请先查看审阅版名单')
+    return listSync.review(id, revision)
+  })
   handle('steamCompatibility:state', () => steamCompatibility!.getState())
   handle('steamCompatibility:check', () => steamCompatibility!.check())
   handle('windowUi:state', getWindowUiState)
@@ -871,6 +957,10 @@ function registerIpcHandlers(): void {
     requireAuthenticatorVisible(); return authenticatorEnrollment!.exportPendingBackup(input.id, selected.filePath)
   }))
   handle('cachedAccounts:state', readCachedProfiles)
+  handle('cachedAccounts:openClient', () => {
+    if (screenshotImportInProgress) throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
+    return cachedAccounts!.openClient()
+  })
   handle('cachedAccounts:switch', async (input: SteamCachedAccountSwitch) => decorateCachedProfiles(await cachedAccounts!.switchAccount(input)))
   handle('cachedAccounts:restoreHidden', async () => {
     for (const [id, value] of Object.entries(store.getSteamCacheProfilePreferences())) if (value.hidden) store.setSteamCacheProfilePreference(id, { ...value, hidden: false })
@@ -1156,6 +1246,7 @@ function registerIpcHandlers(): void {
     await artworkBrowser?.close()
     const previousId = store.getActiveAccountId()
     if (previousId && previousId !== accountId) {
+      cloudProfile?.resetLists()
       invalidateConfirmationView()
       await personaLock?.shutdown()
       await shutdownNativePersonaSessions()
@@ -1179,11 +1270,12 @@ function registerIpcHandlers(): void {
     if (artworkBrowser?.getState().accountId === accountId) await artworkBrowser.close()
     commentScans.pauseForAccount(accountId)
     await statusCopy?.forgetAccount(accountId)
+    if (store.getActiveAccountId() === accountId) cloudProfile?.resetLists()
     steam.removeAccount(accountId)
   }))
-  handle('auth:startQr', () => steam.startQrLogin())
-  handle('auth:startCredentials', (accountName: string, password: string) =>
-    steam.startCredentialsLogin(accountName, password)
+  handle('auth:startQr', (expectedSteamId?: string) => steam.startQrLogin(expectedSteamId))
+  handle('auth:startCredentials', (accountName: string, password: string, expectedSteamId?: string) =>
+    steam.startCredentialsLogin(accountName, password, expectedSteamId)
   )
   handle('auth:submitGuard', (loginId: string, code: string) =>
     steam.submitSteamGuard(loginId, code)
@@ -1193,6 +1285,7 @@ function registerIpcHandlers(): void {
   handle('emoticons:sync', (accountId: string) => steam.syncEmoticons(accountId))
   handle('friends:blacklist', (accountId: string, friendSteamIds: string[], blacklisted: boolean) => {
     store.setBlacklist(accountId, friendSteamIds, blacklisted)
+    cloudProfile?.changed('lists', accountId, blacklisted ? friendSteamIds : undefined)
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('commentScan:start', (input: CommentScanStartInput) => commentScans.start(input))
@@ -1235,22 +1328,26 @@ function registerIpcHandlers(): void {
   })
   handle('settings:language', (language: 'zh-CN' | 'en') => {
     store.setLanguage(language)
+    cloudProfile?.changed('settings')
     publishWindowUiState()
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('settings:theme', (theme: 'light' | 'dark') => {
     store.setTheme(theme)
+    cloudProfile?.changed('settings')
     nativeTheme.themeSource = theme
     mainWindow?.setBackgroundColor(theme === 'dark' ? '#101820' : '#f3f6f7')
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('settings:energySaving', (enabled: boolean) => {
     store.setEnergySavingEnabled(enabled)
+    cloudProfile?.changed('settings')
     windowEnergySaver?.refresh()
     if (!shuttingDown && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:event', { type: 'energySavingChanged', enabled, active: energySavingActive } satisfies AppEvent)
   })
   handle('settings:windowClose', (mode: WindowCloseMode) => {
     store.setWindowCloseMode(mode)
+    cloudProfile?.changed('settings')
     mainWindow?.webContents.send('app:event', { type: 'snapshotChanged' })
   })
   handle('storage:import', async () => {
@@ -1285,6 +1382,7 @@ function registerIpcHandlers(): void {
       }
       await queueDataImport(prepared, app.getPath('userData'))
       dataImportQueued = true
+      cloudProfile?.reset()
       try {
         app.relaunch({ execPath: restartPath })
         setTimeout(() => app.quit(), 600)
@@ -1337,20 +1435,24 @@ function registerIpcHandlers(): void {
       }
     }
   })
-  handle('groups:create', (accountId: string, name: string, color: string) =>
-    store.createGroup(accountId, name, color)
-  )
-  handle('groups:rename', (accountId: string, groupId: string, name: string) =>
-    store.renameGroup(accountId, groupId, name)
-  )
-  handle('groups:delete', (accountId: string, groupId: string) =>
+  handle('groups:create', (accountId: string, name: string, color: string) => {
+    const group = store.createGroup(accountId, name, color)
+    cloudProfile?.changed('lists', accountId)
+    return group
+  })
+  handle('groups:rename', (accountId: string, groupId: string, name: string) => {
+    const group = store.renameGroup(accountId, groupId, name)
+    cloudProfile?.changed('lists', accountId)
+    return group
+  })
+  handle('groups:delete', (accountId: string, groupId: string) => {
     store.deleteGroup(accountId, groupId)
-  )
-  handle(
-    'groups:setFriends',
-    (accountId: string, friendSteamIds: string[], groupIds: string[]) =>
-      store.setFriendGroups(accountId, friendSteamIds, groupIds)
-  )
+    cloudProfile?.changed('lists', accountId)
+  })
+  handle('groups:setFriends', (accountId: string, friendSteamIds: string[], groupIds: string[]) => {
+    store.setFriendGroups(accountId, friendSteamIds, groupIds)
+    cloudProfile?.changed('lists', accountId)
+  })
   handle('settings:update', (accountId: string, draft: string, delayMs: number) =>
     store.updateSettings(accountId, draft, delayMs)
   )

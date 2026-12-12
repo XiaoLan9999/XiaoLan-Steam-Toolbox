@@ -35,6 +35,7 @@ export function isSteamCachedAccountQuickAction(action: unknown): action is Stea
 }
 export interface SteamCachedAccountActionResult { performed: boolean; state?: SteamCachedAccountsSnapshot }
 export interface SteamCachedAccountsApi {
+  openClient(): Promise<void>
   state(): Promise<SteamCachedAccountsSnapshot>
   switchAccount(input: SteamCachedAccountSwitch): Promise<SteamCachedAccountsSnapshot>
   action?(input: SteamCachedAccountAction): Promise<SteamCachedAccountActionResult>

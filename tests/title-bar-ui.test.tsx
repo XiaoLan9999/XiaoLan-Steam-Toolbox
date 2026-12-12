@@ -69,7 +69,7 @@ describe('toolbox custom title bar', () => {
   it.each(['zh-CN', 'en'] as const)('shows the actual localized brand and existing app logo without starting window actions in %s', async language => {
     const f = await fixture({ language })
     expect(text(f.root())).toContain(language === 'en' ? 'XiaoLan Steam Toolbox' : '小蓝Steam工具箱')
-    expect(text(f.root())).toContain('LOCAL PROJECT')
+    expect(text(f.root())).not.toContain('LOCAL PROJECT')
     expect(nodes(f.root()).find(node => node.type === AppLogo)?.props.size).toBe(22)
     expect(f.api.state).toHaveBeenCalledOnce(); expect(f.api.onState).toHaveBeenCalledOnce()
     expect(f.api.minimize).not.toHaveBeenCalled(); expect(f.api.toggleMaximize).not.toHaveBeenCalled(); expect(f.api.close).not.toHaveBeenCalled()

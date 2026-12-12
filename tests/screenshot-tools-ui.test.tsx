@@ -26,6 +26,13 @@ function render(children: React.ReactNode, language: Language = 'zh-CN'): string
 }
 
 describe('screenshot tool entry and local-only workflow', () => {
+  it.each(['zh-CN', 'en'] as const)('starts with the directory controls and omits decorative headings in %s', language => {
+    const html = render(<ScreenshotToolsPanel visible runAction={async () => null} />, language)
+    const firstHeading = language === 'en' ? 'Local Steam metadata' : 'Steam 本地资料'
+    expect(html.match(/<h2>([^<]+)<\/h2>/)?.[1]).toBe(firstHeading)
+    expect(html).not.toMatch(/READY FOR STEAM|LOCAL SCREENSHOT STUDIO|让每一帧|A place for every frame/)
+  })
+
   it('offers discovery, manual refresh, named targets, game search and manual App ID without any toolbox account', () => {
     const html = render(<ScreenshotToolsPanel visible runAction={async () => null} />)
     expect(html).toContain('更换目录')

@@ -28,15 +28,16 @@ const accounts = [
 ];
 const snapshot = revision => ({ revision, accounts, steamPath: 'D:/SyntheticSteam', steamRunning: true, busy: false, status: 'idle', error: null });
 window.exercise = async () => {
-  let combinations = 0, totalSwitches = 0, totalQuickActions = 0;
+  let combinations = 0, totalSwitches = 0, totalQuickActions = 0, totalClientOpens = 0;
   window.confirm = () => { throw new Error('Unexpected confirmation dialog'); };
   for (const theme of ['light', 'dark']) for (const language of ['zh-CN', 'en']) {
     document.documentElement.dataset.theme = theme;
     document.documentElement.lang = language;
-    let current = snapshot('revision-A'), reads = 0, pending, pendingFolder;
-    const switches = [], quickActions = [];
+    let current = snapshot('revision-A'), reads = 0, pending, pendingFolder, opening;
+    const switches = [], quickActions = [], opens = [];
     const api = {
       state: async () => { reads++; return structuredClone(current); },
+      openClient: (...args) => { opens.push(args); opening = deferred(); return opening.promise; },
       switchAccount: input => { switches.push(input); pending = deferred(); return pending.promise; },
       action: input => {
         quickActions.push(input);
@@ -90,11 +91,45 @@ window.exercise = async () => {
     await act(async () => offline.click());
     check(switches.length === 5 && switches[4].steamId === accounts[1].steamId && switches[4].mode === 'offline', 'Offline context menu must use the same switch path');
     await act(async () => pending.resolve(structuredClone(current)));
+    const buttonWithText = text => [...document.querySelectorAll('button')].find(button => button.textContent === text);
+    const addText = language === 'en' ? 'Add account' : '新增账号';
+    const refreshText = language === 'en' ? 'Refresh list' : '刷新列表';
+    const guide = language === 'en' ? 'account chooser' : '账号选择页';
+    check(!buttonWithText(addText).disabled && opens.length === 0, 'A populated account list must offer an explicit Add account action');
+    check(document.documentElement.scrollWidth <= innerWidth, 'Populated cached-account layout overflow');
+    const add = buttonWithText(addText);
+    const warning = document.getElementById(add.getAttribute('aria-describedby'));
+    check(warning && warning.offsetWidth && warning.offsetHeight && warning.textContent.includes(language === 'en' ? 'restart' : '强制重启'), 'Before adding an account, the restart warning must be visible and linked to the button');
+    await act(async () => { add.click(); add.click(); });
+    check(opens.length === 1 && !opens[0].length && add.disabled && switchButton(0).disabled && buttonWithText(refreshText).disabled, 'Add must hold one restart and block conflicting operations');
+    check(!document.body.textContent.includes(guide), 'Do not show sign-in steps before Steam launches');
+    current = snapshot('after-cancelled-restart');
+    await act(async () => opening.reject({ code: 'STEAM_CACHE_GAME_RUNNING', message: 'SYNTHETIC_PRIVATE' }));
+    check(document.querySelector('[role=alert]')?.textContent.includes(language === 'en' ? 'exit the game' : '退出游戏'), 'A game blocking restart needs specific guidance');
+    check(!add.disabled && !document.body.textContent.includes(guide) && !document.body.textContent.includes('SYNTHETIC_PRIVATE'), 'Failed restart must not show sign-in steps or raw errors');
+    await act(async () => add.click());
+    await act(async () => opening.resolve());
+    check(opens.length === 2 && document.body.textContent.includes(guide) && !document.querySelector('[role=alert]'), 'Existing profiles can launch the Steam account chooser and retry safely');
+    current = { ...snapshot('empty-cache'), accounts: [], steamRunning: false };
+    await act(async () => buttonWithText(refreshText).click());
+    check(!card(0) && !buttonWithText(addText).disabled, 'A new profile must expose the same Add account entry');
+    const readsBeforeOpen = reads;
+    await act(async () => buttonWithText(addText).click());
+    check(!document.body.textContent.includes(guide), 'Retry cleared previous guidance');
+    await act(async () => opening.resolve());
+    check(opens.length === 3 && opens.every(args => !args.length) && reads === readsBeforeOpen && !card(0), 'Opening Steam must not invent a cached account');
+    check(document.body.textContent.includes(guide), 'First sign-in must use the same Steam chooser');
+    check(!document.querySelector('input[type="password"]'), 'Only the Steam client collects sign-in details');
+    current = { ...snapshot('cache-after-manual-sign-in'), accounts: [{ ...accounts[0], steamId: '76561198000000003', accountName: 'fixture-added', displayName: 'New fixture' }] };
+    await act(async () => buttonWithText(refreshText).click());
+    check(card(0).textContent.includes('fixture-added') && !card(1), 'The new account must appear after refreshing the Steam cache');
+    check(!document.body.textContent.includes(guide), 'New Steam identity cleared sign-in guidance');
+    check(switches.length === 5 && quickActions.length === 2, 'Adding an account must not force a switch or act on another account');
     check(document.documentElement.scrollWidth <= innerWidth, 'Cached-account layout overflow');
-    combinations++; totalSwitches += switches.length; totalQuickActions += quickActions.length;
+    combinations++; totalSwitches += switches.length; totalQuickActions += quickActions.length; totalClientOpens += opens.length;
     await act(async () => root.unmount());
   }
-  return { combinations, totalSwitches, totalQuickActions, realDom: true, realSteamAccess: false };
+  return { combinations, totalSwitches, totalQuickActions, totalClientOpens, realDom: true, realSteamAccess: false };
 };
 `, resolveDir: resolve('.'), loader: 'tsx' }, outfile: join(directory, 'renderer.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'silent' })
@@ -102,6 +137,7 @@ window.exercise = async () => {
     await writeFile(script, `
 const { app, BrowserWindow, session } = require('electron');
 const { writeFileSync } = require('node:fs');
+app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.setPath('userData', ${JSON.stringify(join(directory, 'user-data'))});
 app.setPath('sessionData', ${JSON.stringify(join(directory, 'session-data'))});
 let window, requests = 0;
@@ -121,7 +157,7 @@ app.whenReady().then(async () => {
     delete env.ELECTRON_RUN_AS_NODE
     try { await promisify(execFile)(require('electron') as string, [script], { cwd: directory, env, windowsHide: true, timeout: 45_000, maxBuffer: 1_048_576 }) }
     catch (error) { throw new Error(`${await readFile(resultPath, 'utf8').catch(() => 'No fixture result')}\n${String(error)}`) }
-    expect(JSON.parse(await readFile(resultPath, 'utf8'))).toEqual({ combinations: 4, totalSwitches: 20, totalQuickActions: 8, realDom: true, realSteamAccess: false, externalRequests: 0 })
+    expect(JSON.parse(await readFile(resultPath, 'utf8'))).toEqual({ combinations: 4, totalSwitches: 20, totalQuickActions: 8, totalClientOpens: 12, realDom: true, realSteamAccess: false, externalRequests: 0 })
   } finally {
     if (dirname(directory) !== temporary || !basename(directory).startsWith('xiaolan-cache-switch-ui-test-') || await realpath(directory) !== directory) throw new Error('Unsafe cached-account fixture cleanup boundary')
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { AccountView } from '../../../shared/types'
 import type { GameStatusAppInfo, GameStatusPresence } from '../../../shared/game-status'
-import type { LocalAppSimulationApi, LocalAppSimulationSnapshot } from '../../../shared/local-app-simulation'
+import type { LocalAppSimulationApi, LocalAppSimulationSnapshot, LocalAppSimulationStartInput } from '../../../shared/local-app-simulation'
 import { useI18n } from '../i18n'
 import { GameStatusIdentity, GameStatusTemplateEditor, gameStatusPresenceResult } from './GameStatusPanel'
 import { GROUP_SIZE_KEY, MAX_GROUP_SIZE, readGroupSize } from '../../../shared/game-status-group'
@@ -24,8 +24,12 @@ interface Props {
   liveRestoreRequired: boolean
 }
 type Translate = (zh: string, en: string) => string
+type StartConfirmation = { accountId: string; steamId: string; sessionId: string; appId: number }
 export function localSimulationError(code: unknown, t: Translate): string {
   switch (code) {
+    case 'LOCAL_APP_PLAYING_ELSEWHERE': return t('Steam 显示此账号正在游玩，但无法核对为本机游戏。可暂停云端 ASF 或退出远端游戏，等状态更新后重试。若要继续使用本机，请重新点击启动并选择“本次优先本机”', 'Steam shows game activity that could not be verified as local. Pause cloud ASF or exit the remote game and retry once its activity updates. To use this computer now, start again and choose “Prefer this PC for this launch”')
+    case 'LOCAL_APP_FOLLOW_ACTIVE': return t('请先到“复制／跟随状态”停止当前任务，再启动本机模拟', 'Stop the current task in Copy / follow status before starting local simulation')
+    case 'LOCAL_APP_PLAY_CONFIRMATION_REQUIRED': return t('请重新点击启动，确认远端已停止游玩或选择“本次优先本机”', 'Start again and confirm remote play has stopped or choose “Prefer this PC for this launch”')
     case 'LOCAL_APP_GAME_ACTIVE': return t('Steam 已将目标 AppID 标记为运行中，不能再次启动同一 AppID 的本机模拟。修改正在游玩的游戏子状态请使用“真实游戏状态”编辑或锁定', 'Steam reports the target AppID as active, so another local simulation cannot start for the same AppID. Use Live game status to edit or lock the substatus of the game you are playing')
     case 'LOCAL_APP_LIVE_RESTORE_REQUIRED': return t('真实游戏仍有锁定或恢复记录，请先解除锁定并安全恢复', 'Unlock and safely restore the live-game edit before starting simulation')
     case 'LOCAL_APP_CONTEXT_CHANGED': return t('账号或 Steam 会话已变化，旧操作已停止。请重新读取状态', 'The account or Steam session changed. The old operation stopped; refresh the state')
@@ -55,12 +59,17 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
   const [info, setInfo] = useState<GameStatusAppInfo | null>(null)
   const [operation, setOperation] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
+  const [confirmation, setConfirmation] = useState<StartConfirmation | null>(null)
+  // Consume the prompt once, even if an old click handler fires before repaint.
+  const pendingStart = useRef<StartConfirmation | null>(null)
+  const clearConfirmation = (): void => { pendingStart.current = null; setConfirmation(null) }
   const [groupEnabled, setGroupEnabled] = useState(props.groupSize !== undefined)
   const [groupText, setGroupText] = useState(String(props.groupSize ?? 2))
   const experimentalTarget = `${account.id}:${account.steamId}:${props.appIdText}`
   const [manual, setManual] = useState({ target: experimentalTarget, enabled: false, token: '', rows: [{ id: 0, key: '', value: '' }] })
   const nextManualRow = useRef(1)
   useLayoutEffect(() => {
+    clearConfirmation()
     setManual({ target: experimentalTarget, enabled: false, token: '', rows: [{ id: 0, key: '', value: '' }] })
     nextManualRow.current = 1
   }, [experimentalTarget])
@@ -70,6 +79,7 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
   }, [account.id, props.groupSize])
   const epoch = useRef(0)
   const actionVersion = useRef(0)
+  const connectionRevision = useRef(0)
   const current = useRef<LocalAppSimulationSnapshot | null>(null)
   const selectedId = useRef(props.appIdText)
   selectedId.current = props.appIdText
@@ -77,6 +87,11 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
     (state.accountId === null || state.accountId === account.id) && (state.steamId === null || state.steamId === account.steamId)
   const apply = (state: LocalAppSimulationSnapshot): void => {
     if (!belongs(state)) return
+    if (Boolean(current.current?.connectionPending) !== Boolean(state.connectionPending)) connectionRevision.current++
+    if (state.connectionPending && pendingStart.current) clearConfirmation()
+    if (current.current?.connectionPending && !state.connectionPending) {
+      setError((previous: unknown) => previous === 'LOCAL_APP_CONTEXT_UNAVAILABLE' ? null : previous)
+    }
     current.current = state; setSnapshot(state)
     if (state.appInfo?.appId === Number(selectedId.current)) setInfo(state.appInfo)
   }
@@ -88,6 +103,7 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
       if (epoch.current !== generation || !belongs(state)) return
       revision++
       if (current.current && state.sessionId !== current.current.sessionId) {
+        clearConfirmation()
         actionVersion.current++; setOperation(null); setError(null)
         setManual({ target: experimentalTarget, enabled: false, token: '', rows: [{ id: 0, key: '', value: '' }] }); nextManualRow.current = 1
       }
@@ -102,7 +118,8 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
   const appId = Number(props.appIdText)
   const validAppId = /^\d+$/.test(props.appIdText) && Number.isSafeInteger(appId) && appId > 0 && appId <= 0xffffff
   const visibleInfo = info?.appId === appId ? info : snapshot?.appInfo?.appId === appId ? snapshot.appInfo : null
-  const working = operation !== null || Boolean(snapshot?.busy)
+  const waiting = Boolean(snapshot?.connectionPending)
+  const working = operation !== null || Boolean(snapshot?.busy) || waiting
   const running = snapshot?.status === 'running'
   const sameTarget = running && snapshot.appId === appId
   const unverifiedDraft = Boolean(props.presence && (!visibleInfo || !visibleInfo.templates.length || visibleInfo.templateStatus === 'unavailable'))
@@ -125,13 +142,29 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
   const publishedCapacityExceeded = !experimental && groupEnabled && presence.valid && publishedFieldCount + inputLimits.reservedGroupKeys > inputLimits.maxKeys
   const substatusValid = experimental ? experimentalFields !== null : presence.valid && !publishedCapacityExceeded
   const observedGroupSize = readGroupSize(snapshot?.fields[GROUP_SIZE_KEY])
-  const canStop = !!snapshot && (snapshot.status === 'starting' || snapshot.status === 'running' || snapshot.status === 'stopping' || snapshot.status === 'error' || snapshot.busy)
+  const canStop = !!snapshot && (snapshot.status !== 'idle' || snapshot.busy)
+  const startDisabled = working || !snapshot || !validAppId || !substatusValid || !groupValid || props.liveRestoreRequired
 
-  async function run(kind: 'inspect' | 'start' | 'stop'): Promise<void> {
+  async function run(kind: 'inspect' | 'start' | 'stop', policy?: LocalAppSimulationStartInput['playSessionPolicy']): Promise<void> {
     const state = current.current
-    if (!state || (kind !== 'stop' && working)) return
+    if (!state || !belongs(state) || state.sessionId !== snapshot?.sessionId) return
+    if (kind === 'stop' && (!canStop || state.appId !== snapshot.appId || (state.status === 'idle' && !state.busy))) return
+    if (kind !== 'stop' && (working || state.connectionPending || state.busy)) return
     if (kind !== 'stop' && (!validAppId || kind === 'start' && (!substatusValid || !groupValid || props.liveRestoreRequired))) return
+    const startingTarget = kind === 'start' && !(state.status === 'running' && state.appId === appId)
+    if (startingTarget) {
+      if (!policy) {
+        pendingStart.current = { accountId: account.id, steamId: account.steamId, sessionId: state.sessionId, appId }
+        setConfirmation(pendingStart.current)
+        return
+      }
+      const pending = pendingStart.current
+      if (!pending || pending !== confirmation || pending.accountId !== account.id || pending.steamId !== account.steamId ||
+        pending.sessionId !== state.sessionId || pending.appId !== appId || selectedId.current !== props.appIdText) return
+    } else if (policy) return
+    clearConfirmation()
     const generation = epoch.current; const version = ++actionVersion.current
+    const connectionAtStart = connectionRevision.current
     const context = { accountId: account.id, sessionId: state.sessionId }
     setOperation(kind); setError(null)
     try {
@@ -140,9 +173,13 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
         if (epoch.current === generation && actionVersion.current === version && result.appId === Number(selectedId.current)) setInfo(result)
       } else {
         const result = kind === 'stop' ? await api.stop(context) : await api.start({ ...context, appId,
+          ...(policy === 'protect-remote' && { externalPlayStopped: true }),
+          ...(policy === 'prefer-local' && { playSessionPolicy: policy }),
           ...(experimental && experimentalFields ? { unverifiedPresence: experimentalFields } : submittedPresence ? { presence: submittedPresence } : {}),
           ...(groupEnabled && selectedGroupSize !== null ? { groupSize: selectedGroupSize } : {}) })
-        if (epoch.current === generation && actionVersion.current === version) apply(result)
+        // A newer connection event owns the waiting state even if an earlier IPC reply arrives late.
+        if (epoch.current === generation && actionVersion.current === version &&
+          (kind === 'stop' || connectionRevision.current === connectionAtStart)) apply(result)
       }
     } catch (failure) {
       if (epoch.current === generation && actionVersion.current === version) {
@@ -152,12 +189,16 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
     } finally { if (epoch.current === generation && actionVersion.current === version) setOperation(null) }
   }
   const labels = { idle: t('尚未启动', 'Not started'), starting: t('正在启动本机进程', 'Starting local process'),
-    running: t('本机模拟运行中', 'Local simulation running'), stopping: t('正在停止并清理', 'Stopping and cleaning up'), error: t('需要核对', 'Verification needed') }
+    running: waiting ? t('等待 Steam 重连', 'Waiting for Steam to reconnect') : t('本机模拟运行中', 'Local simulation running'), stopping: t('正在停止并清理', 'Stopping and cleaning up'), error: t('需要核对', 'Verification needed') }
 
   return <section className="game-status-card" aria-label={t('本机 AppID 模拟', 'Local AppID simulation')}>
     <div className="game-status-section-title"><div><h3>{t('模拟已有 Steam AppID', 'Simulate an existing Steam AppID')}</h3>
       <p>{t('启动一个轻量本机占位进程，复用已登录的 Steam。不会创建个人 CM 登录、上线聊天会话或读取好友名单', 'Start a lightweight local placeholder using the signed-in Steam client. No personal CM sign-in, chat sign-in or friends-list query is created')}</p></div>
       <span className="game-status-badge">{snapshot ? labels[snapshot.status] : t('读取状态中…', 'Reading state…')}</span></div>
+    {waiting && <p className="game-status-notice info" role="status">{t(
+      `已保留 AppID ${snapshot?.appId} 的模拟进程，暂时无法核对 Steam 连接。重新确认是同一账号和客户端后即可继续更新子消息。你也可以直接停止模拟`,
+      `The simulation for AppID ${snapshot?.appId} is still open. You can update its substatus once the same Steam account and client are verified again, or stop the simulation now`
+    )}</p>}
     <div className="game-status-form-grid"><label>{t('Steam AppID', 'Steam AppID')}<input inputMode="numeric" value={props.appIdText} disabled={working} placeholder="1329410" onChange={event => props.onAppIdChange(event.target.value)} /></label></div>
     <div className="game-status-actions"><button disabled={working || !snapshot || !validAppId} onClick={() => void run('inspect')}>{operation === 'inspect' ? t('读取中…', 'Reading…') : t('读取游戏与子消息模板', 'Read game and substatus templates')}</button></div>
     {visibleInfo && <><GameStatusIdentity game={visibleInfo} />
@@ -206,25 +247,38 @@ export function LocalAppSimulationPanel(props: Props): React.JSX.Element {
       }} /><span className="game-status-parameter-help">{groupValid ? `${t('换算为不含本人的人数（非好友端显示确认）', 'Calculated players excluding you (not friend-client confirmation)')}: ${selectedGroupSize! - 1}` : `${t('请输入正整数，最大', 'Enter a positive whole number, up to')} ${MAX_GROUP_SIZE}`}</span></label>}
       <p className="game-status-help">{t('这不是文字子状态，也不会真实增加玩家。模拟使用独立的临时分组标识，不含进房信息；具体排版及是否显示由 Steam 决定', 'This is separate from text substatus and does not add real players. Simulation uses a temporary isolated group identifier with no join information; Steam controls its final appearance')}</p>
       <p className="game-status-notice info">{t('查看方显示限制：Steam 的混合“In Game / 游戏中”单例列表不绘制组队人数。若查看号只有你一位好友玩该游戏，条目可能合并到该列表。人数需在独立游戏分组里查看，文案还取决于查看方的设置和可见同组好友；发送方不能强制所有查看号显示', 'Viewer-side display limit: Steam does not draw party counts in the mixed In Game singleton list. If you are the viewer’s only friend playing this game, your entry may be merged there. Check a dedicated game group instead; wording also depends on viewer settings and visible group members. The sender cannot force every viewer to show a count')}</p>
-      {observedGroupSize !== null && <p>{t('本机缓存回读的同组总人数', 'Total group size read from the local cache')}: {observedGroupSize}</p>}
+      {!waiting && observedGroupSize !== null && <p>{t('本机缓存回读的同组总人数', 'Total group size read from the local cache')}: {observedGroupSize}</p>}
     </section>
     {publishedCapacityExceeded && <p className="game-status-notice error" role="alert">{t(
       `所选模板需要 ${publishedFieldCount} 个字段（含显示令牌），人数展示另需 ${inputLimits.reservedGroupKeys} 个字段，超过 Steam 的 ${inputLimits.maxKeys} 项上限。请关闭人数展示，或选择字段更少的模板`,
       `The selected template needs ${publishedFieldCount} fields including its display token, and group size needs ${inputLimits.reservedGroupKeys} more, exceeding Steam's ${inputLimits.maxKeys}-entry limit. Disable group size or choose a template requiring fewer fields`
     )}</p>}
     {props.liveRestoreRequired && <p className="game-status-notice info">{t('真实游戏仍有锁定或恢复记录，请先解除锁定并安全恢复，再启动本机模拟', 'Unlock and safely restore the live-game edit before starting local simulation')}</p>}
-    {(error || snapshot?.error) && <p className="game-status-notice error" role="alert">{localSimulationError(error ?? snapshot?.error?.code, t)}</p>}
+    {(error || snapshot?.error) && !(waiting && (error ?? snapshot?.error?.code) === 'LOCAL_APP_CONTEXT_UNAVAILABLE') &&
+      <p className="game-status-notice error" role="alert">{localSimulationError(error ?? snapshot?.error?.code, t)}</p>}
     <p className="game-status-help">{t('AppID 必须属于当前账号可运行且有许可的游戏，无需先下载或安装目标游戏。默认通过游戏发布的有效模板提交子状态；也可显式启用实验性手动模式，但不保证显示。首次可先不选子消息启动，再读取模板并更新', 'The selected account must be licensed to run this AppID; downloading or installing the target game is not required. Published templates are used by default. Experimental manual fields require explicit opt-in and may not display. Start without a substatus if needed, then read and apply its template')}</p>
-    <p className="game-status-help">{t('可与其他不同 AppID 的游戏并行运行，尝试覆盖 Steam 展示；不会结束真实游戏，也不会创建个人 CM 或聊天会话。展示排序与停止后的切回时机由 Steam 决定，不保证立即恢复原展示', 'Run alongside other games with different AppIDs to attempt to override the Steam display. Real games are not terminated, and no personal CM or chat session is created. Steam decides display ordering and when to switch back after stopping; the original display may not return immediately')}</p>
+    <p className="game-status-help">{t('可与本机其他不同 AppID 的游戏并行运行，尝试覆盖 Steam 展示；不会结束真实游戏，也不会创建个人 CM 或聊天会话。展示排序与停止后的切回时机由 Steam 决定，不保证立即恢复原展示', 'Run alongside other local games with different AppIDs to attempt to override the Steam display. Real games are not terminated, and no personal CM or chat session is created. Steam decides display ordering and when to switch back after stopping; the original display may not return immediately')}</p>
     <p className="game-status-help">{t('停止模拟只关闭工具箱自有的占位进程，不结束 Steam 或其他游戏。若要启动与模拟相同 AppID 的真实游戏，请先停止模拟；修改正在游玩的游戏子状态，请使用“真实游戏状态”编辑或锁定', 'Stopping simulation only closes the toolbox-owned placeholder, never Steam or another game. Stop simulation before starting the real game with the same AppID. To change the substatus of the game you are playing, use Live game status to edit or lock it')}</p>
     {!experimental && omitUnverifiedDraft && <p className="game-status-notice info">{t('草稿中的子消息还未通过模板核对，本次只启动游戏，不提交这段子消息。草稿会保留，读取模板后可再更新', 'The draft substatus has not passed template verification. This start runs only the game, without submitting that substatus. The draft is retained for updating after templates are read')}</p>}
-    {running && <div className="game-status-notice info" role="status"><strong>{snapshot.submissionMode === 'experimental'
+    {running && !waiting && <div className="game-status-notice info" role="status"><strong>{snapshot.submissionMode === 'experimental'
       ? t('实验字段已提交；仅回读本机缓存，尚未确认好友端显示', 'Experimental fields were submitted; only the local cache was read, not a friend-client display')
       : t('本机接口已核对；好友端显示仍需实际确认', 'The local interface is verified; a friend-client display still needs confirmation')}</strong>
       <p>{t('当前运行的模拟', 'Currently running simulation')}: {snapshot.appId}{snapshot.appInfo?.name ? ` · ${snapshot.appInfo.name}` : ''}</p>
       {snapshot.localizedString && <p>{snapshot.localizedString}</p>}
-      <p>{t('若要启动与此模拟相同 AppID 的真实游戏，请先停止模拟；其他不同 AppID 的游戏可并行运行', 'Stop this simulation before starting the real game with the same AppID; other games with different AppIDs can run alongside it')}</p></div>}
-    <div className="game-status-actions"><button className="primary" disabled={working || !snapshot || !validAppId || !substatusValid || !groupValid || props.liveRestoreRequired} onClick={() => void run('start')}>{operation === 'start' ? t('提交中…', 'Submitting…') : sameTarget ? t('更新子消息', 'Update substatus') : t('启动本机模拟', 'Start local simulation')}</button>
+      <p>{t('若要启动与此模拟相同 AppID 的真实游戏，请先停止模拟；本机其他不同 AppID 的游戏可并行运行', 'Stop this simulation before starting the real game with the same AppID; other local games with different AppIDs can run alongside it')}</p></div>}
+    {confirmation && !sameTarget && !waiting && <div className="game-status-notice info" role="group" aria-label={t('选择本次启动方式', 'Choose how to start this simulation')}>
+      <strong>{t(`即将在本机启动 AppID ${appId}`, `About to start AppID ${appId} locally`)}</strong>
+      <p>{t('如需保护远端游玩，请先暂停同账号的云端 ASF 或退出远端游戏，再确认启动。Steam 公开状态可能看不到远端游玩', 'To protect remote play, pause cloud ASF or exit the remote game on this account before confirming. Remote play may be hidden from public Steam activity')}</p>
+      <p>{t('若 ASF 仍在挂机，可选“本次优先本机”直接启动一次。Steam 可能中断 ASF 或其他设备的游玩，也可能要求重新登录。此选择仅本次有效', 'If ASF is still running, choose “Prefer this PC for this launch” to start once. Steam may interrupt play on ASF or another device, or ask you to sign in again. This choice applies only to this launch')}</p>
+      <div className="game-status-actions">
+        <button type="button" autoFocus onClick={clearConfirmation}>{t('取消', 'Cancel')}</button>
+        <button type="button" className="primary" disabled={startDisabled}
+          onClick={() => void run('start', 'protect-remote')}>{t('已确认远端未在游玩，启动模拟', 'Remote play is stopped, start simulation')}</button>
+        <button type="button" disabled={startDisabled}
+          onClick={() => void run('start', 'prefer-local')}>{t('本次优先本机', 'Prefer this PC for this launch')}</button>
+      </div>
+    </div>}
+    <div className="game-status-actions"><button className="primary" disabled={startDisabled || Boolean(confirmation) && !sameTarget} onClick={() => void run('start')}>{operation === 'start' ? t('提交中…', 'Submitting…') : sameTarget ? t('更新子消息', 'Update substatus') : t('启动本机模拟', 'Start local simulation')}</button>
       <button disabled={!canStop || operation === 'stop'} onClick={() => void run('stop')}>{operation === 'stop' ? t('停止中…', 'Stopping…') : t('停止本机模拟', 'Stop local simulation')}</button>
       <button className="ghost" disabled={working || experimental || props.saveBusy || !validAppId || !groupValid} onClick={() => { if (!experimental) props.onSaveDraft() }}>{t('保存本机草稿', 'Save local draft')}</button></div>
   </section>

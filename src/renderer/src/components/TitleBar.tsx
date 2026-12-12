@@ -44,7 +44,6 @@ export function TitleBar({ api }: { api: WindowUiApi }): React.JSX.Element {
     <div className="window-titlebar-caption" title={title} onDoubleClick={event => { if (event.button === 0) void run('toggleMaximize') }}>
       <I18nProvider language={language}><AppLogo className="window-titlebar-logo" size={22} /></I18nProvider>
       <strong className="window-titlebar-name">{title}</strong>
-      <span className="window-titlebar-project">LOCAL PROJECT</span>
     </div>
     <div className="window-titlebar-controls">
       <button type="button" aria-label={t('最小化窗口', 'Minimize window')} title={t('最小化窗口', 'Minimize window')} disabled={operation !== null}

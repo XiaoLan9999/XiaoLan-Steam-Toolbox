@@ -1,19 +1,112 @@
-.toolbox-home { flex: 1; min-height: 0; overflow: auto; width: min(1160px, 100%); margin: 0 auto; padding: 28px 36px; }
-.toolbox-home-hero { padding: 4px 0 22px; }
-.toolbox-home-kicker { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 1.5px; }
-.toolbox-home-kicker span { margin: 0 8px; opacity: .45; }
-.toolbox-home-context { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin-top: 18px; color: var(--muted); font-size: 12px; }
-.toolbox-home-context button { margin-left: auto; }
+.toolbox-home {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  width: min(1160px, 100%);
+  margin: 0 auto;
+  padding: clamp(18px, 3vw, 36px);
+  container-type: inline-size;
+}
+.toolbox-home-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 22px;
+  padding: 20px 22px;
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  border-radius: 16px;
+  background: linear-gradient(105deg, var(--sky-soft), var(--panel) 85%);
+}
+.welcome-steam-profile { display: flex; flex: 1 1 235px; min-width: 0; align-items: center; gap: 14px; }
+.welcome-steam-profile .avatar {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border: 2px solid var(--panel);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--sky);
+  font-size: 22px;
+}
+.welcome-steam-profile .avatar svg { width: 26px; height: 26px; }
+.welcome-steam-identity { min-width: 0; }
+.welcome-steam-name, .welcome-cloud-user { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-steam-name { color: var(--text); font-size: 17px; font-weight: 700; }
+.welcome-steam-status { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.welcome-steam-status > span { display: inline-flex; align-items: center; }
+.welcome-steam-status > span + span { padding-left: 10px; border-left: 1px solid var(--line); }
+.welcome-account-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.welcome-account-actions button, .toolbox-home-footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  font-size: 13px;
+}
+.welcome-account-actions .toolbox-account-button {
+  color: var(--panel);
+  border-color: transparent;
+  background: var(--blue);
+  font-weight: 700;
+}
+.welcome-account-actions .toolbox-account-button:hover { background: color-mix(in srgb, var(--blue) 85%, var(--text)); }
+.welcome-account-actions .toolbox-account-button:active { background: color-mix(in srgb, var(--blue) 70%, var(--text)); }
+.welcome-cloud-user { max-width: 10em; padding-left: 9px; border-left: 1px solid currentColor; font-weight: 500; }
 .toolbox-home-task { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 22px; padding: 19px 23px; border: 1px solid var(--line); border-left: 4px solid var(--blue); border-radius: 12px; background: var(--panel-2); }
 .toolbox-home-task strong { font-size: 14px; }
 .toolbox-home-task p { margin: 7px 0 0; color: var(--muted); font-size: 12px; }
-.toolbox-home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-.toolbox-home-card { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: var(--shadow); }
-.toolbox-home-card-mark { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 20px; color: var(--blue); border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); font: 700 14px ui-monospace, monospace; }
-.toolbox-home-card:nth-child(2n) .toolbox-home-card-mark { color: var(--muted); }
-.toolbox-home-card h2 { margin: 0; font-size: 19px; }
-.toolbox-home-card p { flex: 1; margin: 12px 0 23px; color: var(--muted); line-height: 1.8; font-size: 13px; }
-.toolbox-home-card button { min-height: 38px; }
-.toolbox-home-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding-top: 26px; color: var(--muted); font-size: 11px; line-height: 1.7; }
-@media (max-width: 1050px) { .toolbox-home { padding: 28px 22px; } .toolbox-home-card { padding: 21px; } }
-@media (max-width: 760px) { .toolbox-home-grid { grid-template-columns: minmax(0, 1fr); } .toolbox-home-context button { margin-left: 0; } }
+.toolbox-home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.toolbox-home-card {
+  --tool-color: var(--blue);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  min-height: clamp(112px, 15vh, 144px);
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.toolbox-home-card:is([data-tool="game-status"], [data-tool="steam-accounts"]) { --tool-color: var(--green); }
+.toolbox-home-card:is([data-tool="tools"], [data-tool="authenticator"]) { --tool-color: var(--tea); }
+.welcome-tool-icon {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 13px;
+  color: var(--tool-color);
+  background: color-mix(in srgb, currentColor 11%, var(--panel));
+}
+.welcome-tool-icon svg { width: 26px; height: 26px; }
+.welcome-tool-copy { display: grid; gap: 6px; color: var(--muted); font-size: 13px; line-height: 1.55; text-wrap: pretty; }
+.welcome-tool-copy strong { color: var(--text); font-size: 17px; line-height: 1.35; }
+.toolbox-home-card > svg { color: var(--muted); }
+.toolbox-home-card:is(:hover, :focus-visible) { border-color: var(--tool-color); background: color-mix(in srgb, var(--tool-color) 4%, var(--panel)); }
+.toolbox-home-card:is(:hover, :focus-visible) > svg { color: var(--tool-color); transform: translateX(3px); }
+.toolbox-home-card:active { background: var(--panel-3); box-shadow: none; }
+.toolbox-home-footer { display: flex; justify-content: flex-end; padding-top: 18px; color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) {
+  .toolbox-home-card { transition: border-color 150ms ease, background-color 150ms ease; }
+  .toolbox-home-card > svg { transition: transform 150ms ease; }
+}
+@container (max-width: 860px) {
+  .toolbox-home-context { margin-bottom: 14px; padding: 16px; }
+  .toolbox-home-grid { gap: 12px; }
+  .toolbox-home-card { gap: 10px; padding: 16px 14px; }
+  .welcome-tool-icon { width: 40px; height: 40px; border-radius: 10px; }
+  .welcome-tool-icon svg { width: 23px; height: 23px; }
+  .welcome-tool-copy strong { font-size: 16px; }
+  .welcome-cloud-user { max-width: 7em; }
+}
+@container (max-width: 620px) {
+  .toolbox-home-grid { grid-template-columns: minmax(0, 1fr); }
+  .toolbox-home-card { min-height: 92px; }
+  .welcome-account-actions { flex-basis: 100%; }
+  .welcome-account-actions button { flex: auto; }
+}

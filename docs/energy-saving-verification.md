@@ -13,6 +13,28 @@ confirmation leases and cancels their request lifetime before further dispatch.
 Passwords, verification inputs and OTP displays are cleared on actual hiding;
 they are not saved as part of UI restoration.
 
+## Returning to the window
+
+On Windows a restore or focus event can arrive before the window reports that
+it is visible. The main process samples the native flags again after 100 ms
+and 600 ms, with a final check after 1.8 s if needed. A new blur, hide or
+minimize cancels the pending work. Returning to a focused window requests a
+repaint and sends the current energy state again. The window stays loaded.
+
+The renderer can also recover a missed notification by reading the native
+window state on focus, page show, visibility change or user interaction.
+It accepts a foreground reply only while visible and ignores late replies after
+another transition. The artwork panel remeasures its child view on return,
+including when the host size has stayed the same.
+
+Regression checks use synthetic data and isolated Electron windows. Run
+`npx vitest run --dir tests window-energy-saver energy-saving-renderer-electron artwork-browser-electron`.
+For a desktop check, switch away and back, minimize and restore, and reopen
+from the tray both immediately and after 30 seconds. Confirm that content
+repaints, that the selected page remains interactive and that background
+changes appear without reloading. Repeat while the artwork view is covered
+by a dialog to check that the child stays hidden.
+
 ## Isolated rendering load
 
 On 2026-11-10 an independent Electron 43.4.0 profile was run with synthetic data,

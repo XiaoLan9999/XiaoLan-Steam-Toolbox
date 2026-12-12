@@ -46,9 +46,17 @@ window.exercise = async () => {
   const alreadyPaused = media(false, 'data:video/mp4,synthetic-paused');
   const changed = media(true, 'data:video/mp4,synthetic-before');
   const disconnected = media(true, 'data:video/mp4,synthetic-disconnected');
+  const detached = media(true, 'data:video/mp4,synthetic-detached');
+  let inaccessible = false;
+  const broken = { playState: 'running', pause() { this.playState = 'paused'; },
+    get effect() { if (inaccessible) throw new Error('Synthetic detached animation'); return { target: visual }; } };
+  const realAnimations = document.getAnimations.bind(document);
+  document.getAnimations = () => [broken, ...realAnimations()];
   const states = [];
   const unsubscribe = subscribeEnergySaving(active => states.push(active));
+  document.documentElement.dataset.energySaving = 'active';
   const saver = createRendererEnergySaver();
+  check(!document.documentElement.hasAttribute('data-energy-saving'), 'Remount retained a stale CSS marker');
   saver.update(true, true);
   check(isEnergySavingActive() && running.playState === 'paused', 'Running animation did not pause');
   check(userPaused.playState === 'paused', 'An originally paused animation changed');
@@ -61,7 +69,11 @@ window.exercise = async () => {
   disconnected.element.remove();
   saver.update(true, true);
   check(playing.counts().pauses === 1, 'Repeated background notification paused media twice');
+  inaccessible = true;
+  Object.defineProperty(detached.element, 'srcObject', { get() { throw new Error('Synthetic detached stream'); } });
   saver.update(true, false);
+  detached.element.remove();
+  delete document.getAnimations;
   await flush();
   check(!isEnergySavingActive() && running.playState === 'running', 'Owned animation did not resume');
   check(userPaused.playState === 'paused', 'User-paused animation was restarted');
@@ -79,6 +91,8 @@ window.exercise = async () => {
   window.syntheticVisibility = 'visible';
   const listeners = new Set();
   let snapshots = 0, taskCalls = 0, heldSnapshot = null;
+  let probes = 0, probe = null;
+  const foreground = { ok: true, data: { maximized: false, focused: true, energySavingEnabled: true, energySavingActive: false } };
   const snapshot = {
     accounts: [], activeAccountId: null, friends: [], friendRemovals: [], friendNameChanges: [], groups: [], emoticons: [],
     settings: null, batches: [], activeBatch: null, friendPolicies: [], commentScan: null, dataDirectory: 'synthetic-test',
@@ -86,6 +100,7 @@ window.exercise = async () => {
     energySavingEnabled: true, energySavingActive: false, security: { secretStorageAvailable: false, secretStorageBackend: 'synthetic' }
   };
   window.steamCommenter = {
+    windowUi: { state: async () => { probes++; return probe ?? foreground; } },
     getSnapshot: async () => { snapshots++; return heldSnapshot ? heldSnapshot : { ok: true, data: structuredClone(snapshot) }; },
     onEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     gameStatus: {},
@@ -129,8 +144,59 @@ window.exercise = async () => {
     await flush();
   });
   check(!isEnergySavingActive() && snapshots === 4, 'A late background snapshot reversed restore or failed to converge with one fresh read');
+  const sleep = () => emit({ type: 'energySavingChanged', enabled: true, active: true });
+  const signal = (type, target = window) => target.dispatchEvent(new Event(type));
+  const wake = async callback => act(async () => { callback(); await flush(); });
+  // Drop the main foreground IPC. A single burst must recover both the CSS and the snapshot gate.
+  await sleep();
+  await wake(() => { signal('focus'); signal('pageshow'); signal('pointerdown', document); });
+  check(!isEnergySavingActive() && !document.documentElement.hasAttribute('data-energy-saving'),
+    'A dropped foreground notification left the renderer in energy saving');
+  check(snapshots === 5 && probes === 1, 'Wake burst made duplicate probes or full snapshot reads');
+  await wake(() => { signal('keydown', document); signal('pointerdown', document); });
+  check(probes === 1, 'Normal foreground input should not poll the main process');
+  await sleep();
+  let releaseProbe;
+  probe = new Promise(done => { releaseProbe = done; });
+  await wake(() => signal('focus'));
+  await wake(() => { signal('blur'); releaseProbe(foreground); });
+  check(isEnergySavingActive() && snapshots === 5, 'A stale foreground probe crossed a blur');
+  probe = new Promise(done => { releaseProbe = done; });
+  await wake(() => signal('pageshow'));
+  await sleep();
+  await wake(() => releaseProbe(foreground));
+  check(isEnergySavingActive() && snapshots === 5, 'An older probe overrode a fresh native event');
+  probe = new Promise(done => { releaseProbe = done; });
+  await wake(() => signal('pointerdown', document));
+  window.syntheticVisibility = 'hidden';
+  await wake(() => { signal('visibilitychange', document); signal('focus'); releaseProbe(foreground); });
+  check(isEnergySavingActive() && snapshots === 5 && probes === 4, 'A hidden page woke from stale foreground state');
+  window.syntheticVisibility = 'visible';
+  probe = { ok: true, data: { ...foreground.data, focused: false, energySavingActive: true } };
+  await wake(() => signal('visibilitychange', document));
+  check(isEnergySavingActive() && snapshots === 5 && probes === 5, 'A visible but unfocused window should remain paused');
+  probe = null;
+  await wake(() => signal('keydown', document));
+  check(!isEnergySavingActive() && snapshots === 6 && probes === 6, 'Keyboard interaction failed to recover a missed focus event');
+  await sleep();
+  await wake(() => signal('visibilitychange', document));
+  check(!isEnergySavingActive() && snapshots === 7 && probes === 7, 'A visible document did not recheck foreground state');
+  heldSnapshot = new Promise(done => { releaseSnapshot = done; });
+  await emit({ type: 'snapshotChanged' });
+  await sleep();
+  probe = new Promise(done => { releaseProbe = done; });
+  await wake(() => signal('focus'));
+  heldSnapshot = null;
+  await wake(() => releaseSnapshot({ ok: true, data: { ...snapshot, energySavingActive: true } }));
+  await wake(() => releaseProbe(foreground));
+  check(!isEnergySavingActive() && snapshots === 9, 'A stale background snapshot cancelled a fresh foreground probe');
+  await sleep();
+  probe = new Promise(done => { releaseProbe = done; });
+  await wake(() => signal('focus'));
   check(taskCalls === 0, 'Visual saving called a task or account operation');
   await act(async () => appRoot.unmount());
+  await wake(() => { releaseProbe(foreground); signal('focus'); signal('pointerdown', document); });
+  check(probes === 9 && snapshots === 9, 'Unmount left a live foreground probe');
   check(listeners.size === 0 && !isEnergySavingActive(), 'Unmount leaked event listeners or saving state');
   return { mediaOwnership: true, animationOwnership: true, backgroundEvents: 2000, snapshots, staleSnapshotSafe: true,
     restoredOnce: true, taskCalls, realReact: true, realDom: true, transitions: states };
@@ -169,7 +235,7 @@ app.whenReady().then(async () => {
       throw new Error(`${await readFile(resultPath, 'utf8').catch(() => 'No renderer result')}\n${output.stdout ?? ''}\n${output.stderr ?? ''}`)
     }
     expect(JSON.parse(await readFile(resultPath, 'utf8'))).toMatchObject({ mediaOwnership: true, animationOwnership: true,
-      backgroundEvents: 2000, snapshots: 4, staleSnapshotSafe: true, restoredOnce: true, taskCalls: 0, realReact: true, realDom: true, requests: 0 })
+      backgroundEvents: 2000, snapshots: 9, staleSnapshotSafe: true, restoredOnce: true, taskCalls: 0, realReact: true, realDom: true, requests: 0 })
   } finally {
     if (dirname(directory) !== temporary || !basename(directory).startsWith('xiaolan-energy-renderer-test-') ||
       await realpath(directory) !== directory) throw new Error('Unsafe renderer fixture cleanup')

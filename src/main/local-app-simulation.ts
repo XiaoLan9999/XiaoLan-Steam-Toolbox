@@ -12,13 +12,17 @@ import { validateExperimentalPresence } from '../shared/local-app-experimental'
 import { readGameStatusAppInfo } from './game-status-apps'
 import type { LocalAppSimulationAction, LocalAppSimulationErrorCode, LocalAppSimulationInspectInput, LocalAppSimulationSnapshot, LocalAppSimulationStartInput } from '../shared/local-app-simulation'
 import { readLocalAppMetadata } from './local-app-simulation-metadata'
+import type { LocalAppPlayingPresence } from './local-app-playing-presence'
 import { readLocalAppSimulationContext, readLocalAppSimulationMonitorContext, sameLocalAppSteam, validLocalAppContext, type LocalAppSimulationContext } from './local-app-simulation-context'
 import type { LocalAppDiagnosticEvent, LocalAppDiagnosticReason } from '../shared/local-app-diagnostics'
 import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './steam-compatibility-launch'
 
 const messages: Record<LocalAppSimulationErrorCode, string> = {
+  LOCAL_APP_PLAYING_ELSEWHERE: 'Steam 显示此账号正在游玩，但无法核对为本机活动。可停止 ASF 或其他设备的游戏后重试，也可在启动时选择本机优先。',
+  LOCAL_APP_FOLLOW_ACTIVE: '请先在复制／跟随状态中停止当前任务，再启动本机模拟。',
+  LOCAL_APP_PLAY_CONFIRMATION_REQUIRED: '请先选择启动方式：确认 ASF 和其他设备已停止游玩，或仅本次优先在本机运行。',
   LOCAL_APP_CONTEXT_CHANGED: '工具箱账号、本机 Steam 或模拟任务已变化，已停止旧操作。',
-  LOCAL_APP_CONTEXT_UNAVAILABLE: '无法核实本机 Steam 与游戏状态，未继续模拟。',
+  LOCAL_APP_CONTEXT_UNAVAILABLE: '暂时无法核实本机 Steam 的账号和游戏状态，请等待 Steam 恢复后重试。',
   LOCAL_APP_GAME_ACTIVE: 'Steam 已将目标 AppID 标记为运行中，请使用真实游戏状态工具修改，或停止该 AppID 后再启动模拟',
   LOCAL_APP_BUSY: '本机模拟操作尚未结束，请稍候。',
   LOCAL_APP_INVALID_INPUT: '请输入有效的 Steam AppID，并检查官方模板或实验性公开字段。',
@@ -39,6 +43,12 @@ const messages: Record<LocalAppSimulationErrorCode, string> = {
   LOCAL_APP_LIVE_RESTORE_REQUIRED: '真实游戏仍有锁定或恢复记录，请先解除锁定并安全恢复，再启动本机模拟。'
 }
 const failure = (code: LocalAppSimulationErrorCode) => new DomainError(code, messages[code])
+function checkPlayingPresence(presence: LocalAppPlayingPresence, context: LocalAppSimulationContext, retiredAppId: number | null = null): void {
+  if (!presence.inGame) return
+  const app = presence.appId
+  if (app !== null && (app === context.appId || context.activeAppIds.includes(app) || app === retiredAppId)) return
+  throw failure('LOCAL_APP_PLAYING_ELSEWHERE')
+}
 const safeError = (error: unknown): DomainError => error instanceof DomainError && Object.hasOwn(messages, error.code) ? failure(error.code as LocalAppSimulationErrorCode) : failure('LOCAL_APP_WORKER_UNAVAILABLE')
 const appIdValid = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0 && Number(value) <= 0xffffff
 const textValid = (value: unknown): value is string => typeof value === 'string' && isWellFormedPresenceText(value) && Buffer.byteLength(value) <= contract.presence.valueUtf8Bytes
@@ -60,6 +70,7 @@ export interface LocalAppSimulationHost {
   stop(): void
   shutdown(): Promise<void>
   onExit?(listener: (error: DomainError) => void): () => void
+  onConnectionAvailability?(listener: (available: boolean) => void): () => void
   hasClientWork?(): boolean
 }
 export interface LocalAppHostBinding { worker: string; clientDll: string; clientSha256: string }
@@ -90,6 +101,7 @@ interface Session {
   closing: boolean
   closed: boolean
   ready: boolean
+  contextAvailable: boolean
   failure?: DomainError
   lease: ReturnType<typeof setInterval> | null
   stopTimer?: ReturnType<typeof setTimeout>
@@ -116,6 +128,7 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
   private session: Session | null = null
   private retiring = new Set<Session>()
   private listeners = new Set<(error: DomainError) => void>()
+  private availabilityListeners = new Set<(available: boolean) => void>()
   private starting = false
   private version = 0
   private sequence = 0
@@ -155,6 +168,17 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
   }
   hasClientWork(): boolean { return this.starting || this.session !== null || this.retiring.size > 0 }
   onExit(listener: (error: DomainError) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
+  onConnectionAvailability(listener: (available: boolean) => void): () => void {
+    this.availabilityListeners.add(listener)
+    return () => this.availabilityListeners.delete(listener)
+  }
+  private setAvailability(session: Session, available: boolean): void {
+    if (this.session !== session || session.closing || session.contextAvailable === available) return
+    session.contextAvailable = available
+    for (const listener of this.availabilityListeners) {
+      try { listener(available) } catch { /* Observers cannot retire the helper. */ }
+    }
+  }
   private notify(error: DomainError): void { for (const listener of this.listeners) { try { listener(error) } catch { /* Observers do not own cleanup. */ } } }
   private reject(session: Session, error: DomainError): void {
     for (const pending of session.pending.values()) { clearTimeout(pending.timer); pending.reject(error) }
@@ -242,9 +266,22 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
           if (message.op !== pending.op && message.op !== 'error' || typeof message.code !== 'string' || !workerCodes.has(message.code) ||
             message.acceptedKeys.some(key => !pending.keys.includes(key)) || message.acceptedKeys.length > 0 && !message.mayHaveWritten || message.mayHaveWritten && pending.op !== 'applied') throw new Error()
           const code: LocalAppSimulationErrorCode = Object.hasOwn(messages, message.code) ? message.code as LocalAppSimulationErrorCode : message.code === 'LOCAL_APP_ARGUMENTS_INVALID' ? 'LOCAL_APP_INVALID_INPUT' : 'LOCAL_APP_WORKER_UNAVAILABLE'
+          if (!this.starting && message.op === 'error' && code === 'LOCAL_APP_CONTEXT_UNAVAILABLE' && message.contextAvailable === false &&
+            !message.mayHaveWritten && !message.acceptedKeys.length && ['read', 'applied', 'catalog'].includes(pending.op)) {
+            clearTimeout(pending.timer)
+            session.pending.delete(message.requestId)
+            this.setAvailability(session, false)
+            pending.reject(failure(code))
+            continue
+          }
           this.fault(session, failure(code), message.code); return
         }
         if (message.op !== pending.op) throw new Error()
+        if (message.contextAvailable !== undefined && (pending.op !== 'pong' || typeof message.contextAvailable !== 'boolean')) throw new Error()
+        if (pending.op === 'pong') {
+          if (message.mayHaveWritten || message.acceptedKeys.length) throw new Error()
+          this.setAvailability(session, message.contextAvailable !== false)
+        }
         if (pending.op === 'ready' && (message.mayHaveWritten || message.identityMatch !== true || message.appMatch !== true || message.licensed !== true || !object(message.selectedInterfaces) || Object.keys(interfaces).some(key => message.selectedInterfaces && (message.selectedInterfaces as Record<string, unknown>)[key] !== interfaces[key as keyof typeof interfaces]) || message.acceptedKeys.length)) throw new Error()
         if (pending.op === 'applied' && (pending.keys.length !== message.acceptedKeys.length || pending.keys.some(key => !(message.acceptedKeys as string[]).includes(key)))) throw new Error()
         if (pending.op === 'catalog' && (message.mayHaveWritten || message.acceptedKeys.length)) throw new Error()
@@ -272,6 +309,7 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
     if (this.options.isCompatibilityRevoked?.(session.clientSha256)) {
       const error = failure('LOCAL_APP_PROFILE_UNSUPPORTED'); this.fault(session, error); throw error
     }
+    if (op !== 'ping' && !session.contextAvailable) throw failure('LOCAL_APP_CONTEXT_UNAVAILABLE')
     if (session.pending.size) throw failure('LOCAL_APP_BUSY')
     const requestId = String(++this.sequence)
     const frame = JSON.stringify({ v: 1, requestId, op, ...(changes ? { changes } : {}), ...(language ? { language } : {}) })
@@ -301,7 +339,7 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
       const child = (this.options.spawn ?? ((worker, values) => spawn(worker, values, { windowsHide: true, stdio: 'pipe' })))(binding.worker, args)
       const startedAt = this.now()
       const session: Session = { clientSha256: binding.clientSha256, child, pending: new Map(), decoder: new StringDecoder('utf8'), buffer: '', noise: 0,
-        noiseSamples: [], noiseHead: 0, noiseClock: startedAt, startedAt, closing: false, closed: false, ready: false, lease: null }
+        noiseSamples: [], noiseHead: 0, noiseClock: startedAt, startedAt, closing: false, closed: false, ready: false, contextAvailable: true, lease: null }
       this.session = session
       this.diagnostic(session, { stage: 'worker-started' })
       const ready = this.pending(session, 'startup', 'ready')
@@ -332,7 +370,17 @@ export class LocalAppHostBroker implements LocalAppSimulationHost {
   async apply(changes: Record<string, string | null>, permitted: () => boolean): Promise<LocalAppSimulationRead> {
     if (!object(changes) || !Object.keys(changes).length || Object.keys(changes).length > contract.presence.maxKeys || Object.entries(changes).some(([key, value]) => !fieldValid(key) || (value !== null && (!textValid(value) || key === GROUP_SIZE_KEY && readGroupSize(value) === null || key === 'steam_display' && value !== '' && !richPresenceDisplayToken.test(value))))) throw failure('LOCAL_APP_INVALID_INPUT')
     await this.request('apply', permitted, changes)
-    return await this.read(permitted)
+    const session = this.session
+    try { return await this.read(permitted) }
+    catch (error) {
+      // Steam accepted the write but its readback could not be verified. Do not treat this as a pre-write rejection.
+      if (session && this.session === session && error instanceof DomainError && error.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE') {
+        const uncertain = failure('LOCAL_APP_SET_REJECTED')
+        this.fault(session, uncertain)
+        throw uncertain
+      }
+      throw error
+    }
   }
   async catalog(language: 'schinese' | 'english', permitted: () => boolean): Promise<LocalAppCatalogResult & { available: boolean }> {
     if (!contract.lookup.languages.includes(language)) throw failure('LOCAL_APP_INVALID_INPUT')
@@ -354,17 +402,17 @@ export interface LocalAppSimulationServiceOptions {
   getWorkerPath(): string
   onChange?(snapshot: LocalAppSimulationSnapshot): void
   beforeStart?(): void | Promise<void>
+  hasFollowSession?(): boolean
+  readPlayingPresence(steamId: string, signal: AbortSignal): Promise<LocalAppPlayingPresence>
   readContext?(): Promise<LocalAppSimulationContext>
   readMonitorContext?(): Promise<LocalAppSimulationContext>
   readMetadata?(appId: number, language: 'schinese' | 'english', signal: AbortSignal): Promise<GameStatusAppInfo>
   host?: LocalAppSimulationHost
   pollIntervalMs?: number
-  monitorRetryLimit?: number
   onDiagnostic?(event: LocalAppDiagnosticEvent): void
   resolveCompatibility?: SteamCompatibilityResolver
   isCompatibilityRevoked?(sha256: string): boolean
 }
-export const LOCAL_APP_MONITOR_RETRY_LIMIT = 2
 export const LOCAL_APP_MONITOR_INTERVAL_MS = 15_000
 export class LocalAppSimulationService {
   private value: LocalAppSimulationSnapshot
@@ -382,15 +430,22 @@ export class LocalAppSimulationService {
   private invalidations = 0
   private activityRevision = 0
   private monitorFailures = 0
+  private nativeAvailable = true
+  private refreshAfterReconnect = false
   constructor(private readonly options: LocalAppSimulationServiceOptions) {
     this.value = this.empty()
     this.host = options.host ?? new LocalAppHostBroker({ getWorkerPath: options.getWorkerPath,
       onDiagnostic: event => this.diagnostic(event), resolveCompatibility: options.resolveCompatibility, isCompatibilityRevoked: options.isCompatibilityRevoked })
+    this.host.onConnectionAvailability?.(available => {
+      if (!this.context || (this.value.status !== 'running' && this.value.status !== 'starting')) return
+      this.nativeAvailable = available
+      this.updateConnectionPending()
+    })
     this.host.onExit?.(error => {
       this.hostError = safeError(error)
       if (this.value.status !== 'running') return
       this.diagnostic({ stage: 'worker-error', code: this.hostError.code, reason: 'worker' })
-      this.monitorFailures = 0
+      this.clearConnectionWait()
       this.generation++; this.operation = null; this.context = null; this.desired = {}; this.clearTimer()
       for (const controller of this.metadataAbort) controller.abort()
       const safe = safeError(error)
@@ -428,6 +483,25 @@ export class LocalAppSimulationService {
     return (account?.id ?? null) !== this.value.accountId || (account?.steamId ?? null) !== this.value.steamId
   }
   private clearTimer(): void { if (this.timer) clearTimeout(this.timer); this.timer = null }
+  private clearConnectionWait(): void {
+    this.monitorFailures = 0
+    this.nativeAvailable = true
+    this.refreshAfterReconnect = false
+    delete this.value.connectionPending
+  }
+  private updateConnectionPending(): void {
+    const pending = this.monitorFailures > 0 || !this.nativeAvailable
+    if (pending === Boolean(this.value.connectionPending)) return
+    if (pending) {
+      this.value.connectionPending = true
+      this.refreshAfterReconnect = true
+    }
+    else {
+      delete this.value.connectionPending
+      if (this.value.error?.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE') this.value.error = null
+    }
+    this.emit()
+  }
   private async checkedContext(steamId: string, targetAppId: number, ownAppId?: number, monitor = false): Promise<LocalAppSimulationContext> {
     let context: LocalAppSimulationContext
     const read = monitor ? this.options.readMonitorContext ?? this.options.readContext ?? readLocalAppSimulationMonitorContext
@@ -441,6 +515,7 @@ export class LocalAppSimulationService {
   }
   async inspect(input: LocalAppSimulationInspectInput): Promise<GameStatusAppInfo> {
     this.selected(input)
+    if (this.value.connectionPending) throw failure('LOCAL_APP_CONTEXT_UNAVAILABLE')
     if (!appIdValid(input.appId) || (input.language !== undefined && !['schinese', 'english'].includes(input.language))) throw failure('LOCAL_APP_INVALID_INPUT')
     if (this.operation || this.value.status === 'stopping') throw failure('LOCAL_APP_BUSY')
     const generation = this.generation; const token = {}; const controller = new AbortController()
@@ -449,8 +524,8 @@ export class LocalAppSimulationService {
       let info = await (this.options.readMetadata ?? ((app, language, signal) => readLocalAppMetadata(app, language, { signal })))(input.appId, input.language ?? 'schinese', controller.signal)
       this.selected(input)
       if (!this.current(generation) || this.operation !== token || info.appId !== input.appId) throw failure('LOCAL_APP_CONTEXT_CHANGED')
-      if (this.value.status === 'running' && this.value.appId === input.appId && this.host.catalog) {
-        info = await this.withCatalog(info, () => this.current(generation) && this.operation === token)
+      if (this.value.status === 'running' && !this.value.connectionPending && this.value.appId === input.appId && this.host.catalog) {
+        info = await this.withCatalog(info, () => this.current(generation) && this.operation === token && !this.value.connectionPending)
         this.selected(input)
       }
       this.cache(info); this.value.appInfo = structuredClone(info); this.value.error = null
@@ -479,8 +554,9 @@ export class LocalAppSimulationService {
   }
   async start(input: LocalAppSimulationStartInput): Promise<LocalAppSimulationSnapshot> {
     const account = this.selected(input)
-    if (!appIdValid(input.appId)) throw failure('LOCAL_APP_INVALID_INPUT')
+    if (!appIdValid(input.appId) || (input.playSessionPolicy !== undefined && input.playSessionPolicy !== 'protect-remote' && input.playSessionPolicy !== 'prefer-local')) throw failure('LOCAL_APP_INVALID_INPUT')
     if (this.operation || this.value.status === 'stopping') throw failure('LOCAL_APP_BUSY')
+    if (this.value.connectionPending) throw failure('LOCAL_APP_CONTEXT_UNAVAILABLE')
     if (input.presence !== undefined && input.unverifiedPresence !== undefined) throw failure('LOCAL_APP_INVALID_INPUT')
     const hasGroup = input.groupSize !== undefined && input.groupSize !== null
     if (hasGroup && !validGroupSize(input.groupSize)) throw failure('LOCAL_APP_INVALID_INPUT')
@@ -497,31 +573,75 @@ export class LocalAppSimulationService {
     }
     if (Object.keys(fields).length > contract.presence.maxKeys - (Object.hasOwn(fields, GROUP_SIZE_KEY) ? contract.presence.reservedGroupKeys - 1 : 0)) throw failure('LOCAL_APP_INVALID_INPUT')
     const generation = this.generation; const token = {}; const oldApp = this.value.status === 'running' ? this.value.appId : null
-    this.activityRevision++; this.operation = token; this.hostError = null; this.monitorFailures = 0; this.clearTimer(); this.value.status = 'starting'; this.value.busy = true; this.value.error = null; this.emit()
+    const launching = oldApp !== input.appId || !this.context
+    const protectRemote = launching && input.playSessionPolicy !== 'prefer-local'
+    if (protectRemote && input.externalPlayStopped !== true) throw failure('LOCAL_APP_PLAY_CONFIRMATION_REQUIRED')
+    if (this.options.hasFollowSession?.()) throw failure('LOCAL_APP_FOLLOW_ACTIVE')
+    const previousStatus = this.value.status
+    let hostTouched = false
+    let changesApplied = false
+    this.activityRevision++; this.operation = token; this.hostError = null; this.clearTimer(); this.value.status = 'starting'; this.value.busy = true; this.value.error = null; this.emit()
     this.diagnostic({ stage: 'start-requested', operation: oldApp === input.appId ? 'apply' : 'ready' })
     const permitted = () => this.current(generation) && this.operation === token
     const owned = () => this.current(generation) && this.context !== null && (this.value.status === 'starting' || this.value.status === 'running')
-    const assert = () => { this.selected(input); if (!permitted()) throw failure('LOCAL_APP_CONTEXT_CHANGED'); if (this.hostError) throw this.hostError }
+    const assert = () => {
+      this.selected(input)
+      if (!permitted()) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+      if (this.hostError) throw this.hostError
+      if (this.value.connectionPending) throw failure('LOCAL_APP_CONTEXT_UNAVAILABLE')
+    }
     try {
       assert()
-      await this.options.beforeStart?.(); assert()
-      if (oldApp !== null && oldApp !== input.appId) { await this.host.shutdown(); assert(); this.context = null; this.desired = {} }
+      let presence: LocalAppPlayingPresence = { inGame: false }
+      if (protectRemote) {
+        const controller = new AbortController()
+        this.metadataAbort.add(controller)
+        try { presence = await this.options.readPlayingPresence(account.steamId, controller.signal) }
+        finally { this.metadataAbort.delete(controller) }
+        assert()
+      }
       const context = await this.checkedContext(account.steamId, input.appId, oldApp ?? undefined); assert()
+      checkPlayingPresence(presence, context)
+      if (this.options.hasFollowSession?.()) throw failure('LOCAL_APP_FOLLOW_ACTIVE')
+      await this.options.beforeStart?.(); assert()
       let read: LocalAppSimulationRead
-      if (oldApp !== input.appId || !this.context) {
+      if (launching) {
+        hostTouched = true
         await this.host.shutdown(); assert()
+        this.context = null; this.desired = {}; this.clearConnectionWait()
         const fresh = await this.checkedContext(account.steamId, input.appId); assert()
+        if (!sameLocalAppSteam(context, fresh)) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+        // The game we just retired can legitimately disappear from this second sample.
+        checkPlayingPresence(presence, fresh, oldApp)
         this.context = fresh
         read = await this.host.begin(fresh, input.appId, owned); assert()
-      } else { if (!sameLocalAppSteam(this.context, context)) throw failure('LOCAL_APP_CONTEXT_CHANGED'); read = await this.host.read(owned); assert() }
+      } else {
+        if (!this.context || !sameLocalAppSteam(this.context, context)) throw failure('LOCAL_APP_CONTEXT_CHANGED')
+        read = await this.host.read(owned); assert()
+      }
       const changes: Record<string, string | null> = {}
-      for (const key of Object.keys(this.desired)) if (!Object.hasOwn(fields, key)) changes[key] = null
-      for (const [key, value] of Object.entries(fields)) if (this.desired[key] !== value) changes[key] = value
+      for (const [key, previous] of Object.entries(this.desired)) {
+        if (Object.hasOwn(fields, key)) continue
+        // Other clients can replace a public field during an outage. Leave their value alone.
+        if (this.refreshAfterReconnect && key !== 'steam_display' && read.fields[key] !== previous) continue
+        changes[key] = null
+      }
+      for (const [key, value] of Object.entries(fields)) {
+        // Steam exposes localized display text, not the token. Re-submit it only on this explicit
+        // update if the cache lost its display; other public values can be compared directly.
+        const missingAfterReconnect = this.refreshAfterReconnect &&
+          (key === 'steam_display' ? read.localizedString === null && read.fields[key] === undefined : read.fields[key] !== value)
+        if (this.desired[key] !== value || missingAfterReconnect) changes[key] = value
+      }
       const removals = Object.entries(changes).filter(([, value]) => value === null)
       const additions = Object.entries(changes).filter(([, value]) => value !== null).sort(([left], [right]) => Number(left === 'steam_display') - Number(right === 'steam_display'))
       // Free old Steam slots before adding replacements, including when a display token is removed.
       for (const entries of [removals, additions]) {
-        for (let offset = 0; offset < entries.length; offset += contract.presence.maxKeys) { read = await this.host.apply(Object.fromEntries(entries.slice(offset, offset + contract.presence.maxKeys)), owned); assert() }
+        for (let offset = 0; offset < entries.length; offset += contract.presence.maxKeys) {
+          read = await this.host.apply(Object.fromEntries(entries.slice(offset, offset + contract.presence.maxKeys)), owned)
+          changesApplied = true
+          assert()
+        }
       }
       this.desired = { ...fields }; this.value.appId = input.appId; this.value.appInfo = info ? structuredClone(info) : null
       this.value.fields = { ...read.fields }; this.value.localizedString = read.localizedString; this.value.verificationSource = 'local-cache'
@@ -534,14 +654,30 @@ export class LocalAppSimulationService {
         this.cache(catalog); this.value.appInfo = catalog
       }
       this.value.status = 'running'
+      this.refreshAfterReconnect = false
       this.diagnostic({ stage: 'running' })
       this.schedule(generation)
     } catch (error) {
       if (permitted()) {
-        this.diagnostic({ stage: 'stop-requested', reason: 'context-change', code: safeError(error).code })
-        this.context = null; this.desired = {}; this.clearTimer(); this.host.stop()
+        if (previousStatus === 'running' && !hostTouched && !changesApplied && !this.hostError && error instanceof DomainError && error.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE') {
+          // The existing helper did not apply any changes. Keep its lease and retry only observation.
+          this.value.status = 'running'
+          this.monitorFailures = 1
+          this.updateConnectionPending()
+          this.schedule(generation)
+          throw this.setError(error, generation)
+        }
+        if (!hostTouched && !this.hostError && error instanceof DomainError && ['LOCAL_APP_PLAYING_ELSEWHERE', 'LOCAL_APP_FOLLOW_ACTIVE', 'LOCAL_APP_GAME_ACTIVE', 'LOCAL_APP_LIVE_RESTORE_REQUIRED'].includes(error.code)) {
+          // A declined launch has no ownership of the current game or relay.
+          this.value.status = previousStatus
+          if (previousStatus === 'running') this.schedule(generation)
+          throw this.setError(error, generation)
+        }
+        const terminal = this.hostError ?? (changesApplied && error instanceof DomainError && error.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE' ? failure('LOCAL_APP_SET_REJECTED') : error)
+        this.diagnostic({ stage: 'stop-requested', reason: 'context-change', code: safeError(terminal).code })
+        this.context = null; this.desired = {}; this.clearTimer(); this.host.stop(); this.clearConnectionWait()
         this.value.status = 'error'; this.value.fields = {}; this.value.localizedString = null; this.value.verificationSource = null; delete this.value.submissionMode
-        throw this.setError(error, generation)
+        throw this.setError(terminal, generation)
       }
       throw failure('LOCAL_APP_CONTEXT_CHANGED')
     } finally { if (this.operation === token) { this.operation = null; this.value.busy = false; this.emit() } }
@@ -560,6 +696,7 @@ export class LocalAppSimulationService {
         if (this.current(generation) && this.activityRevision === revision && this.value.status === 'running') {
           if (this.monitorFailures) this.diagnostic({ stage: 'monitor-recovered', reason: 'monitor', count: this.monitorFailures })
           this.monitorFailures = 0
+          this.updateConnectionPending()
           this.schedule(generation)
         }
       }, error => {
@@ -570,16 +707,15 @@ export class LocalAppSimulationService {
         if (this.value.status !== 'running' || this.activityRevision !== revision) return
         const safe = safeError(error)
         this.monitorFailures += 1
-        const configured = this.options.monitorRetryLimit ?? LOCAL_APP_MONITOR_RETRY_LIMIT
-        const retries = Number.isInteger(configured) && configured >= 0 && configured <= 5 ? configured : LOCAL_APP_MONITOR_RETRY_LIMIT
-        if (safe.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE' && this.monitorFailures <= retries) {
-          // Only the external read is retried; the native host continues its strict identity guards.
-          this.diagnostic({ stage: 'monitor-retry', reason: 'monitor', code: safe.code, count: this.monitorFailures })
+        if (safe.code === 'LOCAL_APP_CONTEXT_UNAVAILABLE') {
+          // Keep polling the original lease without relaunching or resubmitting presence.
+          if (this.monitorFailures === 1) this.diagnostic({ stage: 'monitor-retry', reason: 'monitor', code: safe.code, count: 1 })
+          this.updateConnectionPending()
           this.schedule(generation)
           return
         }
         this.diagnostic({ stage: 'monitor-stop', reason: 'monitor', code: safe.code, count: this.monitorFailures })
-        this.monitorFailures = 0
+        this.clearConnectionWait()
         const stoppedGeneration = ++this.generation
         this.operation = null
         for (const controller of this.metadataAbort) controller.abort()
@@ -591,7 +727,7 @@ export class LocalAppSimulationService {
   async stop(input: LocalAppSimulationAction): Promise<LocalAppSimulationSnapshot> {
     this.selected(input)
     this.diagnostic({ stage: 'stop-requested', reason: 'user' })
-    this.monitorFailures = 0
+    this.clearConnectionWait()
     const generation = ++this.generation; this.operation = null; this.clearTimer()
     for (const controller of this.metadataAbort) controller.abort()
     this.context = null; this.desired = {}; this.value.status = 'stopping'; this.value.busy = true; this.emit()
@@ -604,7 +740,7 @@ export class LocalAppSimulationService {
     this.invalidations++
     try {
       if (this.context || this.value.status === 'starting' || this.value.status === 'running' || this.host.hasClientWork?.()) this.diagnostic({ stage: 'invalidated', reason })
-      this.monitorFailures = 0
+      this.clearConnectionWait()
       this.generation++; this.operation = null; this.clearTimer()
       for (const controller of this.metadataAbort) controller.abort()
       this.host.stop(); this.context = null; this.desired = {}; this.metadata.clear(); this.value = this.empty(); this.emit()
