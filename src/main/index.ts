@@ -71,7 +71,7 @@ import { PersonaLockService } from './persona-lock-service'
 import { connectNativePersona, hasNativePersonaWork, shutdownNativePersonaSessions } from './persona-lock-client'
 import type { PersonaLockAction, PersonaLockStart } from '../shared/persona-lock'
 import { SteamCachedAccountsService } from './steam-cached-accounts'
-import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount } from './steam-cached-accounts-runtime'
+import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount, launchSteamAccountChooser, assertSteamCachedGamesIdle } from './steam-cached-accounts-runtime'
 import { createSteamCachedSwitchRuntime } from './steam-cached-switch-runtime'
 import { isSteamCachedAccountQuickAction, type SteamCachedAccountSwitch, type SteamCachedAccountAction, type SteamCachedAccountActionResult, type SteamCachedAccountsSnapshot } from '../shared/steam-cached-accounts'
 import { createStaticSteamAvatarCache, publishSteamProfileShortcut, steamProfileShortcutTarget } from './steam-cache-profile-tools'
@@ -462,7 +462,8 @@ app.whenReady().then(async () => {
   })
   cachedAccounts = new SteamCachedAccountsService({ getSteamPath: readSteamCachedRoot, runtime: createSteamCachedSwitchRuntime(), cipher: createSecretCipher(),
     recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: readSteamAutoLogin,
-    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch
+    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, launchChooser: launchSteamAccountChooser,
+    assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch, assertGamesIdle: assertSteamCachedGamesIdle
   })
   screenshotImageAdapter = new ScreenshotBrowserImageAdapter()
   screenshotService = new SteamScreenshotService({ imageAdapter: screenshotImageAdapter,
@@ -945,7 +946,7 @@ function registerIpcHandlers(): void {
   handle('cachedAccounts:state', readCachedProfiles)
   handle('cachedAccounts:openClient', () => {
     if (screenshotImportInProgress) throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
-    return cachedAccounts!.openClient(url => shell.openExternal(url))
+    return cachedAccounts!.openClient()
   })
   handle('cachedAccounts:switch', async (input: SteamCachedAccountSwitch) => decorateCachedProfiles(await cachedAccounts!.switchAccount(input)))
   handle('cachedAccounts:restoreHidden', async () => {

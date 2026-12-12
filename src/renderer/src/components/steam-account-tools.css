@@ -1,5 +1,8 @@
 .steam-cached-accounts-panel .game-status-section-title h2 { margin: 0 0 6px; font-size: 18px; }
 .steam-cached-accounts-panel .game-status-section-title .game-status-actions { margin-top: 0; }
+.steam-account-controls { display: grid; justify-items: end; gap: 5px; }
+.steam-account-controls #steam-add-warning { color: var(--yellow); }
+@media (max-width: 1180px) { .steam-account-controls { justify-items: start; } }
 .steam-cached-accounts-panel .game-status-key-table-wrap,
 .steam-authenticator-panel .game-status-key-table-wrap { max-width: 100%; overflow: auto; }
 .steam-cached-accounts-panel .game-status-key-table,
