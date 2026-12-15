@@ -4,7 +4,6 @@ import { join, dirname, basename } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DomainError } from '../src/shared/domain'
 import { parseSteamCachedAccounts, selectSteamCachedAccount, skipSteamAccountChooser, SteamCachedAccountsService } from '../src/main/steam-cached-accounts'
-import { steamCachedRegistryScript, steamCachedActivityScript } from '../src/main/steam-cached-accounts-runtime'
 import { runSteamCachedAccountQuickAction } from '../src/main/steam-cached-account-quick-actions'
 
 const A = '76561198000000001', B = '76561198000000002'
@@ -25,19 +24,35 @@ async function fixture(running = true) {
   await writeFile(join(root, 'steam.exe'), 'synthetic executable, never executed')
   const file = join(root, 'config/loginusers.vdf'), settings = join(root, 'config/config.vdf')
   await writeFile(file, source); await writeFile(settings, config)
-  let active = running, auto: string | null = 'fixture_one', clock = 1000
-  const runtime = { isRunning: vi.fn(async () => active), resolveRunningClient: vi.fn(async () => ({ executable: join(root, 'steam.exe'), pid: 999, startTicks: '638000000000000000' })),
-    requestShutdown: vi.fn(async () => { active = false }), start: vi.fn(async () => { active = true }) }
-  const launch = vi.fn(async () => { active = true }), confirm = vi.fn(async () => true), idle = vi.fn()
-  const launchChooser = vi.fn(async (_executable: string) => { active = true }), assertGamesIdle = vi.fn(async () => {})
+  let active = running, auto: string | null = 'fixture_one'
+  const runtime = {
+    isRunning: vi.fn(async () => active),
+    stopClient: vi.fn(async (_expectedRoot?: string) => {
+      const stopped = active
+      active = false
+      return { root, stopped }
+    })
+  }
+  const launch = vi.fn(async (_executable: string, _accountName: string) => { active = true })
+  const launchChooser = vi.fn(async (_executable: string) => { active = true })
   const writeAuto = vi.fn(async (value: string | null) => { auto = value })
   const recovery = join(root, 'private/latest.json')
-  const options = { getSteamPath: async () => root, runtime, cipher: { isAvailable: () => true, encrypt: vi.fn((text: string) => Buffer.from(`encrypted-fixture-${text.length}`)) }, recoveryPath: recovery,
-    readAutoLogin: async () => auto, writeAutoLogin: writeAuto, launch, launchChooser, confirm, assertIdle: idle, assertGamesIdle, now: () => clock,
-    sleep: async (ms: number) => { clock += ms }, exitTimeoutMs: 1000 }
+  const options = { getSteamPath: vi.fn(async () => root), runtime, cipher: { isAvailable: () => true, encrypt: vi.fn((text: string) => Buffer.from(`encrypted-fixture-${text.length}`)) }, recoveryPath: recovery,
+    readAutoLogin: vi.fn(async () => auto), writeAutoLogin: writeAuto, launch, launchChooser, assertIdle: vi.fn(), beforeSwitch: vi.fn(async () => {}) }
   const service = new SteamCachedAccountsService(options), initial = await service.state()
-  return { root, file, settings, recovery, service, initial, runtime, launch, confirm, idle, options, writeAuto,
+  return { root, file, settings, recovery, service, initial, runtime, launch, options, writeAuto,
     auto: () => auto, setAuto: (value: string | null) => { auto = value }, active: (value: boolean) => { active = value } }
+}
+
+function pauseStop(f: Awaited<ReturnType<typeof fixture>>): () => void {
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  f.runtime.stopClient.mockImplementationOnce(async () => {
+    await hold
+    f.active(false)
+    return { root: f.root, stopped: true }
+  })
+  return release
 }
 
 describe('Steam cached-account selectors', () => {
@@ -64,15 +79,6 @@ describe('Steam cached-account selectors', () => {
     expect(skipSteamAccountChooser('"InstallConfigStore" { "other" "1" }')).toBe('"InstallConfigStore" { "other" "1" }')
     expect(() => skipSteamAccountChooser(config.replace('"AlwaysShowUserChooser" "1"', '"AlwaysShowUserChooser" "1" "alwaysshowuserchooser" "0"'))).toThrow()
   })
-  it('writes only AutoLoginUser through encoded registry values, not password preferences or arbitrary script', () => {
-    const script = steamCachedRegistryScript('write', 'fixture_one')
-    expect(script).toContain('-Name AutoLoginUser'); expect(script).not.toContain('RememberPassword'); expect(script).not.toContain('steamchina')
-    expect(script).not.toContain('fixture_one'); expect(steamCachedRegistryScript('write', null)).toContain('Remove-ItemProperty')
-    expect(steamCachedRegistryScript('read')).toContain('RegistryValueKind]::String')
-    expect(steamCachedActivityScript).toContain("-notcontains 'RunningAppID'")
-    expect(steamCachedActivityScript).toContain("Software\\Valve\\Steam\\Apps' -ErrorAction Stop")
-    expect(() => steamCachedRegistryScript('write', 'invalid\ncommand')).toThrow()
-  })
 })
 
 describe('Steam cached switching uses isolated synthetic files only', () => {
@@ -80,11 +86,11 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     const f = await fixture()
     expect(f.initial.accounts).toHaveLength(2); expect(f.initial.revision).toHaveLength(64)
     expect(await readFile(f.file, 'utf8')).toBe(source)
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled(); expect(f.writeAuto).not.toHaveBeenCalled(); expect(f.launch).not.toHaveBeenCalled()
+    expect(f.runtime.stopClient).not.toHaveBeenCalled(); expect(f.writeAuto).not.toHaveBeenCalled(); expect(f.launch).not.toHaveBeenCalled()
   })
   it('copies SteamID64 and opens only the selected folder without rereading the Steam cache', async () => {
     const f = await fixture()
-    const steamPath = vi.spyOn(f.options, 'getSteamPath').mockRejectedValue(new Error('Must not look up Steam again'))
+    const steamPath = f.options.getSteamPath.mockClear().mockRejectedValue(new Error('Must not look up Steam again'))
     const folder = join(f.root, 'userdata', '39734274')
     await mkdir(folder, { recursive: true })
     const copy = vi.fn(), openDirectory = vi.fn(async () => ''), openProfile = vi.fn(async () => {})
@@ -96,7 +102,7 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(openDirectory).toHaveBeenCalledExactlyOnceWith(folder)
     expect(steamPath).not.toHaveBeenCalled()
     expect(f.runtime.isRunning).toHaveBeenCalledOnce() // Initial list only.
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
+    expect(f.runtime.stopClient).not.toHaveBeenCalled()
     expect(f.writeAuto).not.toHaveBeenCalled()
     expect(openProfile).not.toHaveBeenCalled()
   })
@@ -114,10 +120,55 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(openDirectory).not.toHaveBeenCalled()
     expect(openProfile).not.toHaveBeenCalled()
   })
-  it('switches directly without calling the legacy confirmation callback', async () => {
-    const f = await fixture(); f.confirm.mockResolvedValue(false)
-    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('awaiting-login')
-    expect(f.confirm).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).toHaveBeenCalledOnce()
+  it.each(['switch', 'add'])('dispatches stop synchronously on %s and never writes or launches before exit', async action => {
+    const f = await fixture()
+    const release = pauseStop(f)
+    f.runtime.isRunning.mockClear()
+    f.options.getSteamPath.mockClear()
+    const pending = action === 'switch'
+      ? f.service.switchAccount({ steamId: B, revision: f.initial.revision })
+      : f.service.openClient()
+    // No await before this assertion: even a single async preflight would delay dispatch.
+    expect(f.runtime.stopClient).toHaveBeenCalledExactlyOnceWith(f.root)
+    expect(f.service.hasWork()).toBe(true)
+    await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_BUSY' })
+    await expect(f.service.switchAccount({ steamId: B, revision: f.initial.revision })).rejects.toMatchObject({ code: 'STEAM_CACHE_BUSY' })
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
+    expect(f.options.beforeSwitch).toHaveBeenCalledOnce()
+    expect(f.writeAuto).not.toHaveBeenCalled()
+    expect(f.options.launchChooser).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(await readFile(f.file, 'utf8')).toBe(source)
+    expect(await readFile(f.settings, 'utf8')).toBe(config)
+    await expect(readFile(f.recovery)).rejects.toMatchObject({ code: 'ENOENT' })
+    release()
+    const result = await pending
+    expect(f.runtime.stopClient).toHaveBeenCalledBefore(f.options.beforeSwitch)
+    expect(f.runtime.stopClient).toHaveBeenCalledBefore(f.options.getSteamPath)
+    expect(f.runtime.stopClient).toHaveBeenCalledBefore(f.runtime.isRunning)
+    if (action === 'switch') {
+      expect(result).toMatchObject({ status: 'awaiting-login' })
+      expect(f.runtime.stopClient).toHaveBeenCalledBefore(f.options.readAutoLogin)
+      expect(f.launch).toHaveBeenCalledExactlyOnceWith(join(f.root, 'steam.exe'), 'fixture_two')
+    } else {
+      expect(f.options.launchChooser).toHaveBeenCalledExactlyOnceWith(join(f.root, 'steam.exe'))
+      expect(f.launch).not.toHaveBeenCalled()
+      expect(f.options.readAutoLogin).not.toHaveBeenCalled()
+      expect(f.writeAuto).not.toHaveBeenCalled()
+      expect(await readFile(f.file, 'utf8')).toBe(source)
+      expect(await readFile(f.settings, 'utf8')).toBe(config)
+      await expect(readFile(f.recovery)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+  it('dispatches Add before an initial account list has loaded', async () => {
+    const f = await fixture()
+    const fresh = new SteamCachedAccountsService(f.options)
+    const opening = fresh.openClient()
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
+    expect(f.runtime.stopClient.mock.calls[0]![0]).toBeUndefined()
+    await opening
+    expect(f.options.launchChooser).toHaveBeenCalledExactlyOnceWith(join(f.root, 'steam.exe'))
+    expect(f.writeAuto).not.toHaveBeenCalled()
   })
   it('opens the chooser without a login list and discovers the first account after manual login', async () => {
     const f = await fixture(false)
@@ -125,97 +176,63 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect((await f.service.state()).error).toBe('STEAM_CACHE_UNAVAILABLE')
     await f.service.openClient()
     expect(f.options.launchChooser).toHaveBeenCalledExactlyOnceWith(join(f.root, 'steam.exe'))
-    expect(f.runtime.resolveRunningClient).not.toHaveBeenCalled()
-    expect(f.options.assertGamesIdle).not.toHaveBeenCalled()
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
+    expect(f.runtime.stopClient.mock.calls[0]![0]).toBeUndefined()
     expect(f.launch).not.toHaveBeenCalled()
     expect(f.writeAuto).not.toHaveBeenCalled()
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
     await expect(readFile(f.file)).rejects.toMatchObject({ code: 'ENOENT' })
     await writeFile(f.file, source)
     const refreshed = await f.service.state()
     expect(refreshed).toMatchObject({ busy: false, status: 'idle', error: null })
     expect(refreshed.accounts.map(account => account.steamId)).toEqual([A, B])
   })
-  it('waits for the verified client and its helpers to exit before starting the chooser without changing selectors', async () => {
-    const f = await fixture()
-    const beforeSwitch = vi.fn(async () => {})
-    const client = { executable: join(f.root, 'steam.exe'), pid: 321, startTicks: '638000000000000100' }
-    f.runtime.resolveRunningClient.mockResolvedValue(client)
-    f.runtime.requestShutdown.mockImplementation(async () => { /* Simulate a helper still running. */ })
-    const sleep = vi.fn(async (ms: number) => { await f.options.sleep(ms); f.active(false) })
-    const readAutoLogin = vi.spyOn(f.options, 'readAutoLogin')
-    const service = new SteamCachedAccountsService({ ...f.options, beforeSwitch, sleep })
-    await service.openClient()
-    expect(f.runtime.resolveRunningClient).toHaveBeenCalledWith(f.root)
-    expect(f.runtime.requestShutdown).toHaveBeenCalledExactlyOnceWith(client)
-    expect(beforeSwitch).toHaveBeenCalledBefore(f.runtime.requestShutdown)
-    expect(f.options.assertGamesIdle).toHaveBeenCalledBefore(f.runtime.requestShutdown)
-    expect(f.runtime.requestShutdown).toHaveBeenCalledBefore(sleep)
-    expect(sleep).toHaveBeenCalledBefore(f.options.launchChooser)
-    expect(f.options.launchChooser).toHaveBeenCalledExactlyOnceWith(client.executable)
-    expect(f.runtime.start).not.toHaveBeenCalled()
-    expect(f.launch).not.toHaveBeenCalled()
-    expect(readAutoLogin).not.toHaveBeenCalled()
-    expect(f.writeAuto).not.toHaveBeenCalled()
-    expect(await readFile(f.file, 'utf8')).toBe(source)
-    expect(await readFile(f.settings, 'utf8')).toBe(config)
-    await expect(readFile(f.recovery)).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-  it.each(['STEAM_CACHE_GAME_RUNNING', 'STEAM_CACHE_ACTIVITY_UNAVAILABLE'])('leaves the running Steam instance alone on %s', async code => {
-    const f = await fixture()
-    f.options.assertGamesIdle.mockRejectedValue(new DomainError(code, 'fixture'))
-    await expect(f.service.openClient()).rejects.toMatchObject({ code })
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
-    expect(f.options.launchChooser).not.toHaveBeenCalled()
-  })
-  it.each(['unavailable', 'wrong-path'])('refuses to terminate an unverified client or launch over it (%s)', async reason => {
-    const f = await fixture()
-    if (reason === 'unavailable') f.runtime.resolveRunningClient.mockRejectedValue(new Error('fixture'))
-    else f.runtime.resolveRunningClient.mockResolvedValue({ executable: join(f.root, 'another', 'steam.exe'), pid: 321, startTicks: '638000000000000100' })
-    await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
-    expect(f.options.launchChooser).not.toHaveBeenCalled()
-  })
   it('does not kill or relaunch a new client that starts after the first exit', async () => {
     const f = await fixture()
-    f.runtime.requestShutdown.mockImplementation(async () => {
-      f.runtime.isRunning.mockResolvedValueOnce(false).mockResolvedValue(true)
-    })
+    f.runtime.isRunning.mockResolvedValue(true)
     await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
-    expect(f.runtime.requestShutdown).toHaveBeenCalledOnce()
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
     expect(f.options.launchChooser).not.toHaveBeenCalled()
   })
-  it('blocks Add account while an earlier account switch still needs recovery', async () => {
+  it.each(['add', 'switch'])('preserves newly discovered recovery state on %s and rejects further attempts immediately', async action => {
     const f = await fixture()
     const ledger = JSON.stringify({ schema: 1, pending: true, encrypted: 'fixture' })
     await writeFile(f.recovery, ledger)
+    const target = { steamId: B, revision: f.initial.revision }
+    if (action === 'add') await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_RECOVERY_REQUIRED' })
+    else expect((await f.service.switchAccount(target)).error).toBe('STEAM_CACHE_RECOVERY_REQUIRED')
     await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_RECOVERY_REQUIRED' })
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
+    await expect(f.service.switchAccount(target)).rejects.toMatchObject({ code: 'STEAM_CACHE_RECOVERY_REQUIRED' })
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
     expect(f.options.launchChooser).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(f.writeAuto).not.toHaveBeenCalled()
     expect(await readFile(f.recovery, 'utf8')).toBe(ledger)
+    expect(await readFile(f.file, 'utf8')).toBe(source)
   })
-  it.each(['rejected', 'timeout'])('never starts another Steam when shutdown is unconfirmed (%s)', async reason => {
+  it.each(['STEAM_CACHE_CLIENT_CHANGED', 'STEAM_CACHE_EXIT_UNCONFIRMED'])('never starts the chooser when stop failed with %s', async code => {
     const f = await fixture()
-    f.runtime.requestShutdown.mockImplementation(async () => {
-      if (reason === 'rejected') throw new DomainError('STEAM_CACHE_EXIT_UNCONFIRMED', 'fixture')
-    })
-    await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_EXIT_UNCONFIRMED' })
-    expect(f.runtime.requestShutdown).toHaveBeenCalledOnce()
+    f.runtime.stopClient.mockRejectedValue(new DomainError(code, 'fixture'))
+    await expect(f.service.openClient()).rejects.toMatchObject({ code })
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
     expect(f.options.launchChooser).not.toHaveBeenCalled()
-    expect(f.runtime.start).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
     expect(f.service.hasWork()).toBe(false)
   })
-  it.each(['executable', 'root'])('does not launch after a change of Steam %s during shutdown', async changed => {
-    const f = await fixture()
-    const other = await fixture(false)
-    f.runtime.requestShutdown.mockImplementation(async () => {
-      f.active(false)
-      if (changed === 'root') f.options.getSteamPath = async () => other.root
-      else await writeFile(join(f.root, 'steam.exe'), 'replacement')
-    })
-    await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
-    expect(f.options.launchChooser).not.toHaveBeenCalled()
-    expect(f.runtime.start).not.toHaveBeenCalled()
+  it.each(['add', 'switch'])('does not launch when Steam root or executable changed during %s', async action => {
+    for (const change of ['root', 'executable']) {
+      const f = await fixture()
+      f.runtime.stopClient.mockImplementation(async () => {
+        f.active(false)
+        if (change === 'root') f.options.getSteamPath.mockResolvedValue((await fixture(false)).root)
+        else await writeFile(join(f.root, 'steam.exe'), 'replacement')
+        return { root: f.root, stopped: true }
+      })
+      if (action === 'add') await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
+      else expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_CHANGED')
+      expect(f.options.launchChooser).not.toHaveBeenCalled()
+      expect(f.launch).not.toHaveBeenCalled()
+      expect(f.writeAuto).not.toHaveBeenCalled()
+    }
   })
   it('keeps adding and switching exclusive and releases a failed launch for a manual retry', async () => {
     const f = await fixture()
@@ -227,19 +244,16 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     await expect(opening).rejects.toMatchObject({ code: 'STEAM_CACHE_LAUNCH_FAILED' })
     expect(f.service.hasWork()).toBe(false)
     expect(f.options.launchChooser).toHaveBeenCalledOnce()
-    expect(f.runtime.start).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
     await f.service.openClient()
     expect(f.options.launchChooser).toHaveBeenCalledTimes(2)
-    expect(f.runtime.requestShutdown).toHaveBeenCalledOnce()
+    expect(f.runtime.stopClient).toHaveBeenCalledTimes(2)
   })
   it('waits for in-flight exit during toolbox shutdown and does not start a new process', async () => {
     const f = await fixture()
-    let entered!: () => void, release!: () => void
-    const waiting = new Promise<void>(resolve => { entered = resolve })
-    const hold = new Promise<void>(resolve => { release = resolve })
-    f.runtime.requestShutdown.mockImplementation(async () => { entered(); await hold; f.active(false) })
+    const release = pauseStop(f)
     const opening = f.service.openClient()
-    await waiting
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
     const done = vi.fn()
     const shutdown = f.service.shutdown().then(done)
     await Promise.resolve()
@@ -251,12 +265,41 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(f.options.launchChooser).not.toHaveBeenCalled()
     await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_BUSY' })
   })
+  it('keeps the switch lock after cleanup fails until the pending stop has settled', async () => {
+    const f = await fixture()
+    const release = pauseStop(f)
+    f.options.beforeSwitch.mockRejectedValueOnce(new DomainError('STEAM_CACHE_BUSY', 'fixture'))
+    const pending = f.service.openClient()
+    const failed = expect(pending).rejects.toMatchObject({ code: 'STEAM_CACHE_BUSY' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(f.service.hasWork()).toBe(true)
+    await expect(f.service.openClient()).rejects.toMatchObject({ code: 'STEAM_CACHE_BUSY' })
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
+    release()
+    await failed
+    expect(f.options.launchChooser).not.toHaveBeenCalled()
+    expect(f.service.hasWork()).toBe(false)
+  })
+  it('does not launch or leave new selectors if the toolbox closes during the final process query', async () => {
+    const f = await fixture()
+    f.writeAuto.mockImplementationOnce(async value => {
+      f.setAuto(value)
+      f.runtime.isRunning.mockImplementationOnce(async () => { f.service.dispose(); return false })
+    })
+    const result = await f.service.switchAccount({ steamId: B, revision: f.initial.revision })
+    expect(result.status).toBe('error')
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(f.auto()).toBe('fixture_one')
+    expect(await readFile(f.file, 'utf8')).toBe(source)
+    expect(await readFile(f.settings, 'utf8')).toBe(config)
+    expect(JSON.parse(await readFile(f.recovery, 'utf8')).pending).toBe(false)
+  })
   it.each([true, false])('selects with Steam initially running=%s, and reports only awaiting-login after launch', async running => {
     const f = await fixture(running)
     const done = await f.service.switchAccount({ steamId: B, revision: f.initial.revision })
     expect(done.status).toBe('awaiting-login'); expect(f.auto()).toBe('fixture_two')
     expect(f.launch).toHaveBeenCalledExactlyOnceWith(join(f.root, 'steam.exe'), 'fixture_two')
-    expect(f.runtime.requestShutdown).toHaveBeenCalledTimes(running ? 1 : 0)
+    expect(f.runtime.stopClient).toHaveBeenCalledExactlyOnceWith(f.root)
     expect(parseSteamCachedAccounts(await readFile(f.file, 'utf8')).map(row => row.mostRecent)).toEqual([false, true])
     const backup = await readFile(f.recovery, 'utf8')
     expect(backup).not.toContain('fixture_one'); expect(backup).not.toContain('AccountName'); expect(backup).not.toContain('untouched')
@@ -264,28 +307,53 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(plainLedger).toContain('selectors'); expect(plainLedger).not.toContain('fixture-marker'); expect(plainLedger).not.toContain('untouched')
     expect(plainLedger).not.toContain('original":"'); expect(JSON.parse(backup).pending).toBe(false)
   })
-  it('does not stop Steam when a game is still running or the list changed', async () => {
-    const f = await fixture(); f.runtime.resolveRunningClient.mockRejectedValue(new DomainError('SCREENSHOT_STEAM_GAME_RUNNING', 'fixture'))
-    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_GAME_RUNNING')
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled(); expect(await readFile(f.file, 'utf8')).toBe(source)
+  it('rejects stale UI and unknown target accounts before submitting a stop', async () => {
+    const f = await fixture()
     await expect(f.service.switchAccount({ steamId: B, revision: 'stale' })).rejects.toMatchObject({ code: 'STEAM_CACHE_CHANGED' })
+    await expect(f.service.switchAccount({ steamId: '76561198000000005', revision: f.initial.revision })).rejects.toMatchObject({ code: 'STEAM_CACHE_CHANGED' })
+    expect(f.runtime.stopClient).not.toHaveBeenCalled()
+    expect(f.options.beforeSwitch).not.toHaveBeenCalled()
   })
-  it('waits for complete shutdown and aborts without configuration writes on timeout', async () => {
-    const f = await fixture(); f.runtime.requestShutdown.mockImplementation(async () => {})
-    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_EXIT_UNCONFIRMED')
+  it.each(['STEAM_CACHE_CLIENT_CHANGED', 'STEAM_CACHE_EXIT_UNCONFIRMED'])('aborts the switch without configuration writes on %s', async code => {
+    const f = await fixture()
+    f.runtime.stopClient.mockRejectedValue(new DomainError(code, 'fixture'))
+    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe(code)
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
     expect(f.writeAuto).not.toHaveBeenCalled(); expect(f.launch).not.toHaveBeenCalled(); expect(await readFile(f.file, 'utf8')).toBe(source)
+    expect(await readFile(f.settings, 'utf8')).toBe(config)
+    await expect(readFile(f.recovery)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('refuses to write or relaunch if Steam restarts independently during a switch', async () => {
+    const f = await fixture()
+    f.runtime.isRunning.mockResolvedValue(true)
+    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_CLIENT_CHANGED')
+    expect(f.runtime.stopClient).toHaveBeenCalledOnce()
+    expect(f.writeAuto).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(await readFile(f.file, 'utf8')).toBe(source)
+    expect(await readFile(f.settings, 'utf8')).toBe(config)
   })
   it('allows Steam shutdown saves but preserves the freshly saved unknown fields', async () => {
     const f = await fixture()
-    f.runtime.requestShutdown.mockImplementation(async () => { f.active(false); await writeFile(f.file, source.replace('fixture-marker', 'saved-on-exit')) })
+    f.runtime.stopClient.mockImplementation(async () => {
+      f.active(false)
+      await writeFile(f.file, source.replace('fixture-marker', 'saved-on-exit'))
+      return { root: f.root, stopped: true }
+    })
     expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('awaiting-login')
     expect(await readFile(f.file, 'utf8')).toContain('saved-on-exit')
   })
-  it('rolls back its own metadata and registry change if Steam launch fails', async () => {
-    const f = await fixture(); f.launch.mockRejectedValue(new DomainError('STEAM_CACHE_LAUNCH_FAILED', 'fixture'))
+  it.each([true, false])('rolls back a failed launch and restarts the previous client only when stopped by us (%s)', async running => {
+    const f = await fixture(!running)
+    // The list may be stale. The helper result decides whether a restart is owed.
+    f.active(running)
+    f.launch.mockRejectedValueOnce(new DomainError('STEAM_CACHE_LAUNCH_FAILED', 'fixture'))
     expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_LAUNCH_FAILED')
     expect(await readFile(f.file, 'utf8')).toBe(source); expect(await readFile(f.settings, 'utf8')).toBe(config)
-    expect(f.auto()).toBe('fixture_one'); expect(f.runtime.start).toHaveBeenCalledOnce()
+    expect(f.auto()).toBe('fixture_one')
+    expect(f.launch).toHaveBeenCalledTimes(running ? 2 : 1)
+    expect(f.launch).toHaveBeenNthCalledWith(1, join(f.root, 'steam.exe'), 'fixture_two')
+    if (running) expect(f.launch).toHaveBeenLastCalledWith(join(f.root, 'steam.exe'), '')
   })
   it('rolls back even if the registry write throws after changing the value', async () => {
     const f = await fixture()
@@ -299,20 +367,12 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     const f = await fixture()
     f.writeAuto.mockImplementationOnce(async value => { f.setAuto(value); f.active(true) })
     expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_RECOVERY_REQUIRED')
-    expect(f.launch).not.toHaveBeenCalled(); expect(f.runtime.start).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
     expect(JSON.parse(await readFile(f.recovery, 'utf8')).pending).toBe(true)
     f.active(false)
     expect((await f.service.state()).error).toBe('STEAM_CACHE_RECOVERY_REQUIRED')
     const fresh = new SteamCachedAccountsService(f.options)
     expect((await fresh.state()).error).toBe('STEAM_CACHE_RECOVERY_REQUIRED')
-  })
-  it('does not perform the old activity scan in forced account-switch mode', async () => {
-    const f = await fixture()
-    const activity = vi.fn(async () => { throw new DomainError('STEAM_CACHE_ACTIVITY_UNAVAILABLE', 'fixture') })
-    const guarded = new SteamCachedAccountsService({ ...f.options, assertGamesIdle: activity })
-    const state = await guarded.state()
-    expect((await guarded.switchAccount({ steamId: B, revision: state.revision })).status).toBe('awaiting-login')
-    expect(activity).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).toHaveBeenCalledOnce(); expect(f.confirm).not.toHaveBeenCalled()
   })
   it('returns a fresh usable revision for consecutive switches without a manual refresh', async () => {
     const f = await fixture()
@@ -321,7 +381,7 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect(one.revision).toHaveLength(64)
     const two = await f.service.switchAccount({ steamId: A, revision: one.revision })
     expect(two.status).toBe('awaiting-login'); expect(f.auto()).toBe('fixture_one')
-    expect(f.runtime.requestShutdown).toHaveBeenCalledTimes(2)
+    expect(f.runtime.stopClient).toHaveBeenCalledTimes(2)
   })
   it('re-reads legitimate Steam metadata updates while keeping the selected account identity bound', async () => {
     const f = await fixture()
@@ -329,17 +389,21 @@ describe('Steam cached switching uses isolated synthetic files only', () => {
     expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).status).toBe('awaiting-login')
     expect(f.auto()).toBe('fixture_two')
   })
-  it('rejects a changed target login name before ending Steam or preparing presence teardown', async () => {
-    const f = await fixture(), beforeSwitch = vi.fn(async () => {})
-    const guarded = new SteamCachedAccountsService({ ...f.options, beforeSwitch })
-    const state = await guarded.state()
-    await writeFile(f.file, source.replace('fixture_two', 'different_login'))
-    expect((await guarded.switchAccount({ steamId: B, revision: state.revision })).error).toBe('STEAM_CACHE_CHANGED')
-    expect(beforeSwitch).not.toHaveBeenCalled(); expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
+  it('detects a changed target login name after stopping and never overwrites the new login list', async () => {
+    const f = await fixture()
+    const changed = source.replace('fixture_two', 'different_login')
+    await writeFile(f.file, changed)
+    expect((await f.service.switchAccount({ steamId: B, revision: f.initial.revision })).error).toBe('STEAM_CACHE_CHANGED')
+    expect(f.runtime.stopClient).toHaveBeenCalledExactlyOnceWith(f.root)
+    expect(f.writeAuto).not.toHaveBeenCalled()
+    expect(f.launch).not.toHaveBeenCalled()
+    expect(await readFile(f.file, 'utf8')).toBe(changed)
+    expect(await readFile(f.settings, 'utf8')).toBe(config)
+    await expect(readFile(f.recovery)).rejects.toMatchObject({ code: 'ENOENT' })
   })
   it('requires encryption before any shutdown or persistent change', async () => {
     const f = await fixture(); f.options.cipher.isAvailable = () => false
     await expect(f.service.switchAccount({ steamId: B, revision: f.initial.revision })).rejects.toMatchObject({ code: 'STEAM_CACHE_UNAVAILABLE' })
-    expect(f.runtime.requestShutdown).not.toHaveBeenCalled()
+    expect(f.runtime.stopClient).not.toHaveBeenCalled()
   })
 })

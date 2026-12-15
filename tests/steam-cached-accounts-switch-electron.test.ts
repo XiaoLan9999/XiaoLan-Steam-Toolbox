@@ -83,9 +83,13 @@ window.exercise = async () => {
     current = { ...snapshot('revision-D'), status: 'awaiting-login' };
     await act(async () => pending.resolve({ ...snapshot('legacy-busy'), busy: true, status: 'switching' }));
     check(reads === 3 && !switchButton(0).disabled, 'Legacy busy result must be refreshed automatically');
-    await act(async () => switchButton(0).click());
+    await act(async () => {
+      switchButton(0).click();
+      check(switches.length === 4 && reads === 3, 'Switch must dispatch within the first click, without another read');
+    });
     check(switches.length === 4 && switches[3].revision === 'revision-D', 'Explicit keyboard-accessible switch control must remain usable');
     await act(async () => pending.resolve(structuredClone(current)));
+    check(document.querySelectorAll('.steam-account-select')[0].getAttribute('aria-pressed') === 'true', 'Switching with a button must also select its account card');
     await act(async () => document.querySelectorAll('.steam-account-card')[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 400, clientY: 200 })));
     const offline = [...document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent === (language === 'en' ? 'Start in offline mode' : '离线方式启动'));
     await act(async () => offline.click());
@@ -100,12 +104,17 @@ window.exercise = async () => {
     const add = buttonWithText(addText);
     const warning = document.getElementById(add.getAttribute('aria-describedby'));
     check(warning && warning.offsetWidth && warning.offsetHeight && warning.textContent.includes(language === 'en' ? 'restart' : '强制重启'), 'Before adding an account, the restart warning must be visible and linked to the button');
-    await act(async () => { add.click(); add.click(); });
+    check(switchButton(0).getAttribute('aria-describedby') === warning.id && warning.textContent.includes(language === 'en' ? 'unsaved progress' : '未保存的进度'), 'Switch and Add must share a visible warning about unsaved progress');
+    await act(async () => {
+      add.click();
+      check(opens.length === 1 && reads === 3, 'Add must dispatch within the first click, without another read');
+      add.click();
+    });
     check(opens.length === 1 && !opens[0].length && add.disabled && switchButton(0).disabled && buttonWithText(refreshText).disabled, 'Add must hold one restart and block conflicting operations');
     check(!document.body.textContent.includes(guide), 'Do not show sign-in steps before Steam launches');
-    current = snapshot('after-cancelled-restart');
-    await act(async () => opening.reject({ code: 'STEAM_CACHE_GAME_RUNNING', message: 'SYNTHETIC_PRIVATE' }));
-    check(document.querySelector('[role=alert]')?.textContent.includes(language === 'en' ? 'exit the game' : '退出游戏'), 'A game blocking restart needs specific guidance');
+    current = snapshot('after-failed-restart');
+    await act(async () => opening.reject({ code: 'STEAM_CACHE_EXIT_UNCONFIRMED', message: 'SYNTHETIC_PRIVATE' }));
+    check(document.querySelector('[role=alert]')?.textContent.includes(language === 'en' ? 'Exit Steam manually' : '手动退出 Steam'), 'An unconfirmed exit needs specific guidance');
     check(!add.disabled && !document.body.textContent.includes(guide) && !document.body.textContent.includes('SYNTHETIC_PRIVATE'), 'Failed restart must not show sign-in steps or raw errors');
     await act(async () => add.click());
     await act(async () => opening.resolve());

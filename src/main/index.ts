@@ -71,7 +71,7 @@ import { PersonaLockService } from './persona-lock-service'
 import { connectNativePersona, hasNativePersonaWork, shutdownNativePersonaSessions } from './persona-lock-client'
 import type { PersonaLockAction, PersonaLockStart } from '../shared/persona-lock'
 import { SteamCachedAccountsService } from './steam-cached-accounts'
-import { readSteamCachedRoot, readSteamAutoLogin, writeSteamAutoLogin, launchSteamCachedAccount, launchSteamAccountChooser, assertSteamCachedGamesIdle } from './steam-cached-accounts-runtime'
+import { launchSteamCachedAccount, launchSteamAccountChooser } from './steam-cached-accounts-runtime'
 import { createSteamCachedSwitchRuntime } from './steam-cached-switch-runtime'
 import { isSteamCachedAccountQuickAction, type SteamCachedAccountSwitch, type SteamCachedAccountAction, type SteamCachedAccountActionResult, type SteamCachedAccountsSnapshot } from '../shared/steam-cached-accounts'
 import { createStaticSteamAvatarCache, publishSteamProfileShortcut, steamProfileShortcutTarget } from './steam-cache-profile-tools'
@@ -461,10 +461,12 @@ app.whenReady().then(async () => {
       requireAuthenticatorVisible(); return choice.response === 1 && choice.checkboxChecked
     }
   })
-  cachedAccounts = new SteamCachedAccountsService({ getSteamPath: readSteamCachedRoot, runtime: createSteamCachedSwitchRuntime(), cipher: createSecretCipher(),
-    recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: readSteamAutoLogin,
-    writeAutoLogin: writeSteamAutoLogin, launch: launchSteamCachedAccount, launchChooser: launchSteamAccountChooser,
-    assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch, assertGamesIdle: assertSteamCachedGamesIdle
+  const switchRuntime = createSteamCachedSwitchRuntime(join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'),
+    'steam-switch', 'steam-switch-host-x64.exe'))
+  cachedAccounts = new SteamCachedAccountsService({ getSteamPath: switchRuntime.getSteamPath, runtime: switchRuntime, cipher: createSecretCipher(),
+    recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: switchRuntime.readAutoLogin,
+    writeAutoLogin: switchRuntime.writeAutoLogin, launch: launchSteamCachedAccount, launchChooser: launchSteamAccountChooser,
+    assertIdle: ensureSteamSwitchIdle, beforeSwitch: prepareSteamCachedSwitch, assertAvailable: ensureSteamSwitchAvailable
   })
   screenshotImageAdapter = new ScreenshotBrowserImageAdapter()
   screenshotService = new SteamScreenshotService({ imageAdapter: screenshotImageAdapter,
@@ -1608,20 +1610,26 @@ async function readAuthenticatorServerTime(): Promise<number> {
   finally { clearTimeout(timer); controller.abort() }
 }
 
-async function prepareSteamCachedSwitch(): Promise<void> {
-  if (shuttingDown || installInProgress || dataImportInProgress || screenshotImportInProgress || screenshotPresenceOperations > 0 || accountTransition.active ||
-      screenshotApiHost?.hasClientWork() || hasScreenshotIdentityWork() || hasNativePersonaWork() || personaLock?.state().busy || personaLock?.state().status === 'locked') {
+function ensureSteamSwitchAvailable(): void {
+  if (shuttingDown || installInProgress || dataImportInProgress || screenshotImportInProgress || accountTransition.active ||
+      screenshotApiHost?.hasClientWork() || hasScreenshotIdentityWork()) {
     throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
   }
-  await Promise.all([gameStatus.retireConnection(), localAppSimulation?.invalidate('context-change'), statusCopy?.invalidate()])
-  ensureSteamSwitchIdle()
+}
+
+async function prepareSteamCachedSwitch(): Promise<void> {
+  const pending = await Promise.allSettled([
+    gameStatus.retireConnection(), localAppSimulation?.invalidate('context-change'), statusCopy?.invalidate(),
+    (async () => { await personaLock?.shutdown(); await shutdownNativePersonaSessions() })()
+  ])
+  if (pending.some(result => result.status === 'rejected')) throw new DomainError('STEAM_CACHE_BUSY', 'STEAM_CACHE_BUSY')
 }
 
 function ensureSteamSwitchIdle(): void {
   const status = gameStatus?.snapshot(), native = nativePresenceForQuit?.diagnostics(), simulation = localAppSimulation?.state(), copy = statusCopy?.state()
-  if (shuttingDown || installInProgress || dataImportInProgress || screenshotImportInProgress || screenshotPresenceOperations > 0 || accountTransition.active ||
-      hasNativePersonaWork() || personaLock?.state().busy || personaLock?.state().status === 'locked' ||
-      native && (native.active || native.retiringCount > 0) || screenshotApiHost?.hasClientWork() || hasScreenshotIdentityWork() ||
+  ensureSteamSwitchAvailable()
+  if (screenshotPresenceOperations > 0 || hasNativePersonaWork() || personaLock?.state().busy || personaLock?.state().status === 'locked' ||
+      native && (native.active || native.retiringCount > 0) ||
       status && (status.busy || status.connected || status.status === 'connecting' || status.live?.patchActive || status.liveLock && status.liveLock.status !== 'stopped') ||
       simulation && (simulation.busy || simulation.appId !== null || ['starting', 'running', 'stopping'].includes(simulation.status)) ||
       copy && (copy.busy || ['previewing', 'starting', 'following', 'waiting', 'stopping'].includes(copy.phase) || copy.error?.code === 'COPY_STOP_UNCONFIRMED')) {

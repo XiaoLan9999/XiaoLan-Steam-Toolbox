@@ -12,8 +12,8 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/patch-steam-user-rich-presence.mjs",
-    "dev": "node scripts/check-steam-compatibility.mjs && node scripts/build-native-presence.mjs && node scripts/build-local-app-host.mjs && node scripts/build-screenshot-import-host.mjs && node scripts/build-persona-lock-host.mjs && electron-vite dev",
-    "build": "npm run typecheck && node scripts/check-steam-compatibility.mjs && node scripts/build-native-presence.mjs && node scripts/build-local-app-host.mjs && node scripts/build-screenshot-import-host.mjs && node scripts/build-persona-lock-host.mjs && electron-vite build",
+    "dev": "node scripts/check-steam-compatibility.mjs && node scripts/build-native-presence.mjs && node scripts/build-local-app-host.mjs && node scripts/build-screenshot-import-host.mjs && node scripts/build-persona-lock-host.mjs && node scripts/build-steam-switch-host.mjs && electron-vite dev",
+    "build": "npm run typecheck && node scripts/check-steam-compatibility.mjs && node scripts/build-native-presence.mjs && node scripts/build-local-app-host.mjs && node scripts/build-screenshot-import-host.mjs && node scripts/build-persona-lock-host.mjs && node scripts/build-steam-switch-host.mjs && electron-vite build",
     "check:presence-contract": "node scripts/generate-rich-presence-contract.mjs --check",
     "typecheck": "npm run check:presence-contract && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "npm run check:presence-contract && vitest run",

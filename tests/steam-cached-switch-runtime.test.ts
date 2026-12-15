@@ -1,75 +1,72 @@
 import { describe, expect, it, vi } from 'vitest'
-import { execFileSync } from 'node:child_process'
-import { win32 } from 'node:path'
-import { createSteamCachedSwitchRuntime, steamCachedSwitchScript } from '../src/main/steam-cached-switch-runtime'
+import { createSteamCachedSwitchRuntime } from '../src/main/steam-cached-switch-runtime'
 
-const client = { executable: 'D:\\SyntheticSteam\\steam.exe', pid: 1234, startTicks: '638000000000000000' }
-const root = 'D:\\SyntheticSteam'
+const host = 'D:\\Fixture\\steam-switch\\steam-switch-host-x64.exe'
+const root = 'D:\\Synthetic Steam'
 function fixture() {
-  const run = vi.fn(async (_file: string, args: string[]) => {
-    if (args[0] === '/FO') return '"steam.exe","1234","Console","1","100 K"'
-    const script = Buffer.from(args.at(-1)!, 'base64').toString('utf16le')
-    return JSON.stringify(script.includes('$main.Kill()') ? { stopped: true, pid: 1234 } : client)
-  })
-  const launch = vi.fn(async () => {})
-  return { run, launch, runtime: createSteamCachedSwitchRuntime({ platform: 'win32', run, launch }) }
+  const run = vi.fn(async (_file: string, _args: string[], _input?: string) => JSON.stringify({ root, stopped: true }))
+  return { run, runtime: createSteamCachedSwitchRuntime(host, { platform: 'win32', run }) }
 }
-describe('bounded force switching runtime without real process operations', () => {
-  it.skipIf(process.platform !== 'win32')('supports the native process filter in a read-only system probe', async () => {
-    const runtime = createSteamCachedSwitchRuntime()
-    expect(typeof await runtime.isRunning()).toBe('boolean')
+
+describe('direct Steam client control without real process or registry access', () => {
+  it('starts one host immediately with only a pinned root, or the installed root for first use', async () => {
+    const f = fixture()
+    const stop = f.runtime.stopClient(root)
+    expect(f.run).toHaveBeenCalledExactlyOnceWith(host, ['stop', root], undefined)
+    expect(await stop).toEqual({ root, stopped: true })
+    f.run.mockResolvedValueOnce(JSON.stringify({ root, stopped: false }))
+    expect(await f.runtime.stopClient()).toEqual({ root, stopped: false })
+    expect(f.run).toHaveBeenLastCalledWith(host, ['stop'], undefined)
   })
-  it.skipIf(process.platform !== 'win32')('parses both generated PowerShell programs without executing them', () => {
-    for (const script of [steamCachedSwitchScript(root), steamCachedSwitchScript(root, client)]) {
-      const encoded = Buffer.from(script, 'utf8').toString('base64')
-      const parser = `$source=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'));$tokens=$null;$errors=$null;$null=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors);if($errors.Count){throw ($errors|ForEach-Object{$_.Message}|Out-String)};[Console]::Write('syntax-ok')`
-      const output = execFileSync(win32.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(parser, 'utf16le').toString('base64')], { windowsHide: true, timeout: 10000, encoding: 'utf8' })
-      expect(output).toBe('syntax-ok')
+  it.each(['relative', '\\\\server\\Steam', '\\Steam', 'D:\\Steam\0bad', 'C:\\Steam:stream'])('rejects an invalid installation %s', async value => {
+    const f = fixture()
+    await expect(f.runtime.stopClient(value)).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
+    expect(f.run).not.toHaveBeenCalled()
+  })
+  it('never falls back to killing by name on invalid platform, host or reply', async () => {
+    const { run, runtime } = fixture()
+    await expect(createSteamCachedSwitchRuntime(host, { platform: 'linux', run }).stopClient()).rejects.toThrow()
+    await expect(createSteamCachedSwitchRuntime('steam-switch-host-x64.exe', { platform: 'win32', run }).stopClient()).rejects.toThrow()
+    expect(run).not.toHaveBeenCalled()
+    run.mockResolvedValueOnce(JSON.stringify({ root: 'D:\\Other', stopped: true }))
+    await expect(runtime.stopClient(root)).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
+    run.mockResolvedValueOnce(JSON.stringify({ root, stopped: 'false' }))
+    await expect(runtime.stopClient(root)).rejects.toMatchObject({ code: 'STEAM_CACHE_EXIT_UNCONFIRMED' })
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+  it.each([[2, 'STEAM_CACHE_CLIENT_CHANGED'], [3, 'STEAM_CACHE_EXIT_UNCONFIRMED'],
+    ['ENOENT', 'STEAM_CACHE_UNAVAILABLE'], [null, 'STEAM_CACHE_EXIT_UNCONFIRMED']])('maps host failure %s without leaking detail', async (code, message) => {
+    const f = fixture()
+    f.run.mockRejectedValueOnce(Object.assign(new Error('private fixture'), { code }))
+    await expect(f.runtime.stopClient(root)).rejects.toMatchObject({ code: message, message })
+    expect(f.run).toHaveBeenCalledOnce()
+  })
+  it('requires an explicit response for exit and selector checks', async () => {
+    const { runtime, run } = fixture()
+    run.mockResolvedValueOnce('{"running":false}').mockResolvedValueOnce('{}').mockResolvedValueOnce('not json')
+    expect(await runtime.isRunning()).toBe(false)
+    await expect(runtime.isRunning()).rejects.toMatchObject({ code: 'STEAM_CACHE_UNAVAILABLE' })
+    await expect(runtime.readAutoLogin()).rejects.toMatchObject({ code: 'STEAM_CACHE_UNAVAILABLE' })
+  })
+  it('accepts only the installed client path and preserves absent and empty login values', async () => {
+    const { runtime, run } = fixture()
+    run.mockResolvedValueOnce(JSON.stringify({ value: root + '\\steam.exe' }))
+    expect(await runtime.getSteamPath()).toBe(root)
+    run.mockResolvedValueOnce(JSON.stringify({ value: root + '\\other.exe' }))
+    await expect(runtime.getSteamPath()).rejects.toThrow()
+    for (const value of [null, '', 'fixture_name']) {
+      run.mockResolvedValueOnce(JSON.stringify({ value }))
+      expect(await runtime.readAutoLogin()).toBe(value)
+      run.mockResolvedValueOnce('{}')
+      await runtime.writeAutoLogin(value)
+      expect(run).toHaveBeenLastCalledWith(host, ['write'], value === null ? '-' : Buffer.from(value).toString('base64'))
     }
   })
-  it('pins the Steam process by PID/start/image and only permits descendant helpers in the selected installation', () => {
-    const script = steamCachedSwitchScript(root, client)
-    expect(script).toContain('$hold=$main.Handle')
-    expect(script).toContain('$main.Id -ne 1234')
-    expect(script).toContain("$ticks -ne '638000000000000000'")
-    expect(script).toContain('$row.ParentProcessId')
-    expect(script).toContain('$row.CreationDate.ToUniversalTime().Ticks')
-    expect(script).toContain("'cef.win64','steamwebhelper.exe'")
-    expect(script).toContain('$p.Handle')
-    expect(script).toContain('$main.Kill()')
-    expect(script).toContain('$main.WaitForExit(5000)')
-    for (const text of ['taskkill', 'Stop-Process', 'RunningAppID', '\\Apps', 'Set-ItemProperty', 'Get-Process -Name *', 'readprocessmemory']) expect(script.toLowerCase()).not.toContain(text.toLowerCase())
-  })
-  it.each(['relative', '\\\\server\\Steam', 'D:\\Steam\0bad'])('rejects unsuitable roots without a process query: %s', value => {
-    expect(() => steamCachedSwitchScript(value, client)).toThrow()
-  })
-  it.each([{ ...client, pid: 0 }, { ...client, pid: 1.5 }, { ...client, startTicks: '1;Kill' }, { ...client, executable: 'D:\\Other\\steam.exe' }])('rejects forged process bindings %j', value => {
-    expect(() => steamCachedSwitchScript(root, value)).toThrow()
-  })
-  it('only force-stops a client returned by this runtime, without a normal shutdown command', async () => {
-    const f = fixture(), bound = await f.runtime.resolveRunningClient(root)
-    await f.runtime.requestShutdown(bound)
-    expect(f.run).toHaveBeenCalledTimes(2)
-    const script = Buffer.from(f.run.mock.calls[1]![1].at(-1)!, 'base64').toString('utf16le')
-    expect(script).toContain('$main.Kill()'); expect(script).not.toContain('-shutdown')
-    await expect(f.runtime.requestShutdown({ ...bound })).rejects.toMatchObject({ code: 'STEAM_CACHE_CLIENT_CHANGED' })
-    expect(f.run).toHaveBeenCalledTimes(2)
-    await f.runtime.start(bound); expect(f.launch).toHaveBeenCalledExactlyOnceWith(client.executable)
-  })
-  it.each([
-    ['"steam.exe","12","Console"', true], ['\uFEFF"steamwebhelper.exe","12","Console"', true],
-    ['"steam_game.exe","12","Console"', false], ['INFO: No tasks match the filter', false]
-  ])('uses a fast process-name probe without scanning game registrations: %s', async (csv, active) => {
-    const f = fixture(); f.run.mockResolvedValue(csv as string)
-    expect(await f.runtime.isRunning()).toBe(active)
-    expect(f.run.mock.calls[0]![0].toLowerCase()).toContain('tasklist.exe')
-    expect(f.run.mock.calls[0]![1].at(-1)).toBe('IMAGENAME eq steam*')
-  })
-  it('fails closed on process-list and termination failures without relaunching', async () => {
-    const f = fixture(), bound = await f.runtime.resolveRunningClient(root)
-    f.run.mockRejectedValue(new Error('synthetic failed system call'))
-    await expect(f.runtime.isRunning()).rejects.toMatchObject({ code: 'STEAM_CACHE_UNAVAILABLE' })
-    await expect(f.runtime.requestShutdown(bound)).rejects.toMatchObject({ code: 'STEAM_CACHE_EXIT_UNCONFIRMED' })
-    expect(f.launch).not.toHaveBeenCalled()
+  it.each(['x\ncommand', 'x\rcommand', 'x\0bad', 'a'.repeat(257)])('rejects unsafe selector data', async value => {
+    const { runtime, run } = fixture()
+    await expect(runtime.writeAutoLogin(value)).rejects.toThrow()
+    expect(run).not.toHaveBeenCalled()
+    run.mockResolvedValueOnce(JSON.stringify({ value }))
+    await expect(runtime.readAutoLogin()).rejects.toThrow()
   })
 })

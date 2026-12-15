@@ -13,13 +13,11 @@ export function steamCachedAccountsError(code: unknown, t: Translate): string {
     case 'STEAM_CACHE_INVALID': return t('Steam 缓存文件无法识别，未修改账号信息', 'The Steam cache could not be read; account information was not changed')
     case 'STEAM_CACHE_CHANGED': return t('所选账号或客户端配置已变化，请核对列表后重新选择账号', 'The selected account or client configuration changed; check the list and choose the account again')
     case 'STEAM_CACHE_BUSY': return t('上一项客户端操作尚未结束，请稍候', 'The previous client operation is still running')
-    case 'STEAM_CACHE_GAME_RUNNING': return t('检测到游戏正在运行，请先保存进度并退出游戏后重试', 'A game is running. Save your progress and exit the game before retrying')
     case 'STEAM_CACHE_EXIT_UNCONFIRMED': return t('尚未确认 Steam 已退出，请手动退出 Steam 后重试', 'Steam may still be running. Exit Steam manually and try again')
     case 'STEAM_CACHE_LAUNCH_FAILED': return t('未能启动 Steam，请手动打开 Steam 并核对登录账号', 'Steam could not be launched. Open Steam manually and check the selected account')
     case 'STEAM_CACHE_WRITE_FAILED': return t('未能安全保存客户端切换设置，已尝试更新列表，请核对后重试', 'The client switch settings could not be saved safely. The list was refreshed where possible; check it before retrying')
     case 'STEAM_CACHE_CLIENT_CHANGED': return t('Steam 进程或安装位置已变化，请确认只运行了一个 Steam 客户端，刷新列表后重试', 'The Steam process or installation changed. Check that only one client is running, refresh the list and retry')
     case 'STEAM_CACHE_RECOVERY_REQUIRED': return t('上次切换设置未完整恢复，已停止继续切换，请保留恢复记录并在 Steam 核对或人工处理', 'The previous switch settings were not fully restored; further switching has stopped. Keep the recovery record and check Steam or resolve it manually')
-    case 'STEAM_CACHE_ACTIVITY_UNAVAILABLE': return t('无法判断是否有游戏正在运行，请先检查游戏状态，手动退出 Steam 后重试', 'Could not verify game activity. Account switching stopped. Please check manually first, exit Steam and retry')
     case 'STEAM_CACHE_ACTION_UNAVAILABLE': return t('无法打开所选位置或完成操作', 'Could not open the selected location or complete the action')
     default: return t('无法读取本机 Steam 信息，请确认已安装 Steam 并在客户端登录后刷新列表', 'Steam information is unavailable. Check that Steam is installed, sign in through the client and refresh the list')
   }
@@ -96,7 +94,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
 }): React.JSX.Element {
   const { t, language } = useI18n()
   const [snapshot, setSnapshot] = useState<SteamCachedAccountsSnapshot | null>(null)
-  const [operation, setOperation] = useState<'refresh' | 'switch' | 'action' | 'open-client' | null>(null)
+  const [operation, setOperation] = useState<'loading' | 'refresh' | 'switch' | 'action' | 'open-client' | null>(null)
   const [addingAccount, setAddingAccount] = useState(false)
   const [error, setError] = useState<SteamCachedAccountsError | 'unavailable' | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -135,11 +133,11 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     setSnapshot(null); setError(null); setOperation(null); setMenu(null); setNoteEditor(null); setNotice(null); setAddingAccount(false); pending.current = false
     quickPending.current.clear()
     if (visible) {
-      pending.current = true; setOperation('refresh')
+      setOperation('loading')
       void api.state().then(value => {
         if (epoch === generation.current) apply(value)
       }, () => { if (epoch === generation.current) setError('unavailable') })
-        .finally(() => { if (epoch === generation.current) { pending.current = false; setOperation(null) } })
+        .finally(() => { if (epoch === generation.current) setOperation(null) })
     }
     return () => { generation.current++ }
   }, [api, visible])
@@ -159,10 +157,13 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     }, 1000)
     return () => clearTimeout(timer)
   }, [api, visible, operation, error, snapshot?.busy, snapshot?.status])
-  const busy = operation !== null || snapshot?.busy === true || snapshot?.status === 'switching' ||
+  const addBusy = (operation !== null && operation !== 'loading') || snapshot?.busy === true || snapshot?.status === 'switching' ||
     snapshot?.error === 'STEAM_CACHE_RECOVERY_REQUIRED' || error === 'STEAM_CACHE_RECOVERY_REQUIRED'
+  const busy = addBusy || operation === 'loading'
   const addAccount = async (): Promise<void> => {
-    if (!visible || busy || pending.current || !api.openClient) return
+    if (!visible || addBusy || pending.current || !api.openClient) return
+    // The chooser needs no cached identity. Discard any in-flight initial list read.
+    if (operation === 'loading') generation.current++
     const epoch = generation.current
     pending.current = true
     quickRequest.current++
@@ -188,7 +189,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     if (!visible || pending.current || steamId && (busy || !snapshot?.revision || !snapshot.accounts.some(account => account.steamId === steamId))) return
     const epoch = generation.current
     pending.current = true; setOperation(steamId ? 'switch' : 'refresh'); setError(null); setNotice(null); setMenu(null)
-    if (steamId) setAddingAccount(false)
+    if (steamId) { setSelectedId(steamId); setAddingAccount(false) }
     let refreshed = false
     try {
       const value = steamId ? await api.switchAccount({ steamId, revision: snapshot!.revision, ...(mode ? { mode } : {}) }) : await api.state()
@@ -276,24 +277,20 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
     <section className="game-status-card">
       <div className="game-status-section-title"><div><h2>{t('Steam 记住的账号', 'Accounts remembered by Steam')}</h2>
         <p>{t('本机缓存，不是工具箱账号', 'Local cache, not toolbox accounts')}</p></div>
-        <div className="steam-account-controls">
-          <div className="game-status-actions">
-            <button type="button" className="primary" aria-describedby="steam-add-warning" disabled={busy || !visible || !api.openClient} onClick={() => void addAccount()}>{t('新增账号', 'Add account')}</button>
-            <button type="button" disabled={operation !== null || !visible} onClick={() => void run()}>{operation === 'refresh' ? t('正在读取…', 'Reading…') : t('刷新列表', 'Refresh list')}</button>
-          </div>
-          <p id="steam-add-warning">{t('新增账号会强制重启正在运行的 Steam', 'Adding an account forces Steam to restart if running')}</p>
+        <div className="game-status-actions">
+          <button type="button" className="primary" aria-describedby="steam-restart-warning" disabled={addBusy || !visible || !api.openClient} onClick={() => void addAccount()}>{t('新增账号', 'Add account')}</button>
+          <button type="button" disabled={operation !== null || !visible} onClick={() => void run()}>{operation === 'refresh' || operation === 'loading' ? t('正在读取…', 'Reading…') : t('刷新列表', 'Refresh list')}</button>
         </div>
+      </div>
+      <div className="game-status-notice steam-account-switch-help">
+        <strong id="steam-restart-warning">{t('新增或切换账号会立即强制重启 Steam，即使正在游戏中。未保存的进度可能丢失', 'Adding or switching accounts immediately forces Steam to restart, even during a game. You may lose unsaved progress')}</strong>
+        <p>{t('双击账号卡片也可直接切换。工具箱不会结束游戏进程，Steam 可能要求重新验证身份', 'Double-click a card to switch directly. The toolbox leaves game processes running. Steam may ask you to verify your identity again')}</p>
       </div>
       {openingClient && <p className="game-status-notice info" role="status">{t('正在打开 Steam 登录界面…', 'Opening Steam sign-in…')}</p>}
       {addingAccount && <p className="game-status-notice info" role="status">{t(
         '若 Steam 显示账号选择页，请点「添加账号」。在 Steam 中亲自登录新账号并勾选「记住我」，完成后回到这里点「刷新列表」',
         'If Steam shows the account chooser, select “Add account”. Sign in to your new account in Steam, select “Remember me”, then return here and select “Refresh list”'
       )}</p>}
-      <div className="game-status-notice info steam-account-switch-help">
-        <strong>{t('双击账号直接强制切换，不再弹出确认窗口', 'Double-click an account to switch immediately without a confirmation dialog')}</strong>
-        <p>{t('将强制结束当前 Steam 客户端及其网页辅助进程，可能中断游戏连接或丢失未保存的客户端状态；不会结束游戏进程', 'Steam and its web helper processes will be force-closed. Game connections or unsaved client state may be lost; game processes are not terminated')}</p>
-        <p>{t('即使账号显示已记住，登录缓存缺失或失效时，Steam 仍可能要求密码或 Steam 令牌验证', 'Even remembered accounts may need a password or Steam Guard verification when the login cache is missing or expired')}</p>
-      </div>
       {showClientState && snapshot && <p className="game-status-live-meta">{snapshot.steamRunning ? t('检测到 Steam 正在运行', 'Steam is currently running') : t('未检测到运行中的 Steam', 'No running Steam client detected')}{' · '}{t(`${snapshot.accounts.length} 个本机账号`, `${snapshot.accounts.length} local accounts`)}</p>}
       {showClientState && snapshot?.status === 'awaiting-login' && <p className="game-status-notice info" role="status">{t('已请求启动 Steam，请在客户端核对账号并完成可能出现的验证；这不代表已登录成功', 'Steam was asked to launch; check the account and complete any verification in the client. This does not confirm a successful sign-in')}</p>}
       {showClientState && snapshot?.status === 'cancelled' && <p className="game-status-notice info" role="status">{t('已取消本次切换', 'This switch was cancelled')}</p>}
@@ -321,7 +318,7 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
             {account.lastLoginAt && Number.isFinite(Date.parse(account.lastLoginAt)) && <time dateTime={account.lastLoginAt}>{new Date(account.lastLoginAt).toLocaleString(language === 'en' ? 'en-US' : 'zh-CN')}</time>}
             {account.mostRecent && <strong>{t('上次使用', 'Most recently used')}</strong>}</div>
           <div className="steam-account-card-actions"><button className="primary" disabled={busy || !visible || !snapshot.revision} aria-label={t(`切换 Steam 到 ${account.accountName || account.displayName}`, `Switch Steam to ${account.accountName || account.displayName}`)}
-            onClick={() => void run(account.steamId)}>{operation === 'switch' ? t('切换中…', 'Switching…') : t('切换', 'Switch')}</button>
+            aria-describedby="steam-restart-warning" onClick={() => void run(account.steamId)}>{operation === 'switch' ? t('切换中…', 'Switching…') : t('切换', 'Switch')}</button>
             <button className="ghost steam-account-more" disabled={busy || !visible} aria-label={t(`${account.accountName || account.displayName} 的更多操作`, `More actions for ${account.accountName || account.displayName}`)} aria-haspopup="menu"
               onClick={event => { const box = event.currentTarget.getBoundingClientRect(); showMenu(account.steamId, box.right, box.bottom) }}>…</button></div>
         </article>)}
@@ -334,8 +331,8 @@ export function SteamCachedAccountsPanel({ api, visible = true }: {
         <button role="menuitem" onClick={() => void action('copy-id', menuAccount.steamId)}>{t('复制 SteamID64', 'Copy SteamID64')}</button>
         <button role="menuitem" onClick={() => void action('userdata', menuAccount.steamId)}>{t('打开 userdata', 'Open userdata')}</button>
       </>}
-      <details><summary>{t('启动方式', 'Launch mode')}</summary><button role="menuitem" onClick={() => void run(menuAccount.steamId, 'online')}>{t('在线方式启动', 'Start in online mode')}</button>
-        <button role="menuitem" onClick={() => void run(menuAccount.steamId, 'offline')}>{t('离线方式启动', 'Start in offline mode')}</button></details>
+      <details><summary>{t('启动方式', 'Launch mode')}</summary><button role="menuitem" aria-describedby="steam-restart-warning" onClick={() => void run(menuAccount.steamId, 'online')}>{t('在线方式启动', 'Start in online mode')}</button>
+        <button role="menuitem" aria-describedby="steam-restart-warning" onClick={() => void run(menuAccount.steamId, 'offline')}>{t('离线方式启动', 'Start in offline mode')}</button></details>
       {api.action && <><details><summary>{t('复制账号资料', 'Copy account information')}</summary>
         <button role="menuitem" onClick={() => void action('copy-login', menuAccount.steamId)}>{t('复制登录账号', 'Copy login name')}</button>
         <button role="menuitem" onClick={() => void action('copy-name', menuAccount.steamId)}>{t('复制显示名称', 'Copy display name')}</button></details>
