@@ -160,6 +160,17 @@ afterEach(() => {
 })
 
 describe('actual SDK and Community login recovery integration', () => {
+  it('rejects a different QR approver before exchanging or saving any web authorization', async () => {
+    const f = fixture()
+    const login = await f.service.startQrLogin(OTHER_ACCOUNT)
+    await vi.waitFor(() => expect(f.events).toContainEqual(expect.objectContaining({ type: 'authFailed', loginId: login.loginId })))
+    expect(f.requests.some(({ url }) => url.pathname === '/jwt/finalizelogin')).toBe(false)
+    expect(f.store.getAccounts()).toEqual([])
+    expect(f.store.getActiveAccountId()).toBeNull()
+    expect(f.events.some(event => event.type === 'authFinished')).toBe(false)
+    const retry = await f.service.startQrLogin(ACCOUNT)
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'authFinished', loginId: retry.loginId, accountId: ACCOUNT }))
+  })
   it('recovers Community exchange and identity through different routes without restarting QR authorization', async () => {
     const f = fixture({ multiRoute: true })
     const login = await f.service.startQrLogin()

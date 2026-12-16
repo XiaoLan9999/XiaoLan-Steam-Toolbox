@@ -171,8 +171,6 @@ code {
   background: var(--tone-bg-fcfdfdff, #fcfdfd);
 }
 .sidebar-tools-button.active { border-color: var(--tone-border-b3d9e9ff, #b3d9e9); background: var(--sky-soft); }
-.tools-topbar { align-items: center; padding-bottom: 20px; }
-.tools-topbar p { margin-bottom: 0; }
 .welcome .welcome-tools-button { margin-top: 14px; }
 
 .icon-button {
@@ -408,6 +406,12 @@ code {
   padding: 25px 32px 0;
   border-bottom: 1px solid var(--line);
   background: var(--tone-bg-fffffff2, rgba(255, 255, 255, 0.95));
+}
+
+.tools-topbar {
+  align-items: center;
+  min-height: 64px;
+  padding: 12px 32px;
 }
 
 .topbar h1 {
@@ -1865,7 +1869,7 @@ code {
   font-size: 28px;
 }
 
-.welcome > p:not(.eyebrow),
+.welcome > p,
 .loading-screen p {
   max-width: 500px;
   margin: 13px 0 22px;

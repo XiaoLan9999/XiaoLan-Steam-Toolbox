@@ -13,6 +13,7 @@ import {
 import type { ArtworkBounds, ArtworkBrowserState, ArtworkTool } from '../../../shared/artwork-browser'
 import type { ProfileBackgroundCatalog, ProfileBackgroundIssue, SteamProfileBackground } from '../../../shared/profile-backgrounds'
 import type { AccountView, IpcResult } from '../../../shared/types'
+import { subscribeEnergySaving } from '../energy-saving'
 import { useI18n, type Translate } from '../i18n'
 import './artwork-tools.css'
 
@@ -436,23 +437,44 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
       void window.steamCommenter.setArtworkToolBounds(null).catch(() => undefined)
       return
     }
-    let frame = 0
+    let frame: number | null = null
+    let disposed = false
     const measure = (): void => {
-      frame = 0
+      frame = null
+      if (disposed || !host.isConnected || document.visibilityState === 'hidden') return
+      if (authenticatedTool && (!currentAccount.current.authenticated || currentAccount.current.id !== browser.accountId)) return
       const bounds = artworkHostBounds(host.getBoundingClientRect(), window.innerWidth, window.innerHeight)
       void window.steamCommenter.setArtworkToolBounds(bounds).catch(() => undefined)
     }
-    const schedule = (): void => { if (!frame) frame = window.requestAnimationFrame(measure) }
+    const schedule = (): void => {
+      if (!disposed && frame === null && document.visibilityState !== 'hidden') frame = window.requestAnimationFrame(measure)
+    }
+    // The native child can lose its bounds on minimize even if the DOM host
+    // keeps its size. Do not wait on a pre-hide frame or another ResizeObserver.
+    const restore = (): void => {
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      measure()
+      schedule()
+    }
+    const unsubscribe = subscribeEnergySaving(saving => { if (!saving) restore() })
     const observer = new ResizeObserver(schedule)
     observer.observe(host)
     window.addEventListener('resize', schedule)
     window.addEventListener('scroll', schedule, true)
+    window.addEventListener('focus', restore)
+    window.addEventListener('pageshow', restore)
+    document.addEventListener('visibilitychange', restore)
     schedule()
     return () => {
-      if (frame) window.cancelAnimationFrame(frame)
+      disposed = true
+      if (frame !== null) window.cancelAnimationFrame(frame)
+      unsubscribe()
       observer.disconnect()
       window.removeEventListener('resize', schedule)
       window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('focus', restore)
+      window.removeEventListener('pageshow', restore)
+      document.removeEventListener('visibilitychange', restore)
       void window.steamCommenter.setArtworkToolBounds(null).catch(() => undefined)
     }
   }, [visible, browser.tool, account?.id, account?.sessionState, browser.accountId, expanded])
@@ -659,7 +681,7 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
 
   return <div hidden={!visible} className={`artwork-tools-panel${browser.tool ? ' artwork-tools-embedded' : ''}${browser.tool && expanded ? ' artwork-workspace-expanded' : ''}`}>
     {!(browser.tool && expanded) && <div className="artwork-heading">
-      <div><span className="artwork-eyebrow">STEAM ARTWORK</span><h2>{t('艺术作品展柜工具', 'Artwork showcase tools')}</h2><p>{browser.tool ? t('在线工具直接内嵌于工具箱，Steam 账号会话与当前账号隔离', 'Online tools are embedded in the toolbox, with Steam sessions isolated by account') : t('本地裁剪、作品上传和展柜配置都在工具箱中完成。在线页面仍需网络', 'Crop locally, upload artwork and configure showcases within the toolbox. Online pages still require a connection')}</p></div>
+      <h2>{t('艺术作品展柜工具', 'Artwork showcase tools')}</h2>
       {!browser.tool && <button className="ghost" disabled={ipcBusy} onClick={() => void openTool('design')}>{t('动画背景工具', 'Animated background tool')}</button>}
     </div>}
     {notice && <p role="status" className={`artwork-notice ${notice.kind}`}>{notice.message}</p>}
@@ -675,7 +697,7 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
       </div>
     </section> : <>
     <section className="artwork-card artwork-upload-card">
-      <div className="artwork-section-title"><span className="artwork-step">1</span><div><h3>{t('内置上传与展柜配置', 'Embedded upload and showcase setup')}</h3><p>{t('使用当前已登录的 Steam 账号，不离开工具箱', 'Use the current signed-in Steam account without leaving the toolbox')}</p></div></div>
+      <div className="artwork-section-title"><div><h3>{t('内置上传与展柜配置', 'Embedded upload and showcase setup')}</h3></div></div>
       <ol className="artwork-upload-steps">
         <li>{t('在下方本地裁剪背景图，或使用内置动画背景工具准备图片', 'Crop a static background below, or prepare images with the embedded animated background tool')}</li>
         <li>{t('裁剪后点击“准备主图上传”或“准备侧图上传”，图片会自动放入工具箱内上传页面；也可点击“在工具箱内上传”手动选择图片。等待预览后点击“应用长图设置”', 'After cropping, choose Prepare main upload or Prepare side upload to attach the image in the toolbox. You can also choose Upload in toolbox to select a file manually. Wait for the preview, then apply long artwork settings')}</li>
@@ -692,7 +714,7 @@ export function ArtworkToolsPanel({ account, visible }: ArtworkToolsProps): Reac
     </section>
 
     <section className="artwork-card artwork-crop-card">
-      <div className="artwork-section-title"><span className="artwork-step">2</span><div><h3>{t('背景适配裁剪', 'Crop artwork from a background')}</h3><p>{t('直接选择当前账号的静态原图，或导入本地背景；自动生成原分辨率 PNG 上传稿', 'Choose an original static image from the current account or import a local background. Original-resolution PNG upload drafts are generated automatically')}</p></div></div>
+      <div className="artwork-section-title"><div><h3>{t('背景适配裁剪', 'Crop artwork from a background')}</h3><p>{t('直接选择当前账号的静态原图，或导入本地背景；自动生成原分辨率 PNG 上传稿', 'Choose an original static image from the current account or import a local background. Original-resolution PNG upload drafts are generated automatically')}</p></div></div>
       <ProfileBackgroundPicker key={account?.id ?? 'local'} catalog={backgroundCatalog?.accountId === account?.id ? backgroundCatalog : null} authenticated={canUseAccount} loading={backgroundsLoading} imageLoading={loading} selectedId={selectedBackgroundId} busy={ipcBusy} onRefresh={() => void loadAccountBackgrounds()} onSelect={background => void selectAccountBackground(background)} onCancel={cancelBackgroundLoading} />
       <div className="artwork-crop-layout">
         <div className="artwork-crop-controls">

@@ -14,20 +14,23 @@ const cleanups: Array<() => Promise<void>> = []
 function fixture(observer?: (event: LocalAppDiagnosticEvent) => void, monitorOptions: Pick<LocalAppSimulationServiceOptions, 'readMonitorContext' | 'pollIntervalMs'> = {}) {
   const events: LocalAppDiagnosticEvent[] = []
   let exit: (error: DomainError) => void = () => undefined
+  let reportAvailability = (_available: boolean) => {}
   const host: LocalAppSimulationHost = {
     begin: vi.fn(async (_context, _app, permitted) => { expect(permitted()).toBe(true); return read }),
     apply: vi.fn(async (_changes, permitted) => { expect(permitted()).toBe(true); return read }),
     read: vi.fn(async permitted => { expect(permitted()).toBe(true); return read }),
-    stop: vi.fn(), shutdown: vi.fn(async () => undefined), onExit: listener => { exit = listener; return () => undefined }
+    stop: vi.fn(), shutdown: vi.fn(async () => undefined), onExit: listener => { exit = listener; return () => undefined },
+    onConnectionAvailability: listener => { reportAvailability = listener; return () => undefined }
   }
   const detector = vi.fn(async () => structuredClone(context))
-  const service = new LocalAppSimulationService({ getActiveAccount: () => account,
+  const service = new LocalAppSimulationService({ readPlayingPresence: async () => ({ inGame: false }), getActiveAccount: () => account,
     getWorkerPath: () => 'D:/SyntheticSteam/local-app-host.exe', host, readContext: detector,
     pollIntervalMs: 3000, ...monitorOptions,
     onDiagnostic: event => { events.push(event); observer?.(event) } })
   cleanups.push(() => service.shutdown())
-  const action = () => ({ accountId: account.id, sessionId: service.state().sessionId })
-  return { service, host, detector, events, action, exit: (code: string) => exit(new DomainError(code, 'synthetic-private-native-output')) }
+  const action = () => ({ accountId: account.id, sessionId: service.state().sessionId, externalPlayStopped: true })
+  return { service, host, detector, events, action, reportAvailability: (available: boolean) => reportAvailability(available),
+    exit: (code: string) => exit(new DomainError(code, 'synthetic-private-native-output')) }
 }
 
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.useRealTimers() })
@@ -60,8 +63,13 @@ describe('local simulation monitor reliability', () => {
     expect(monitor).toHaveBeenCalledOnce()
     f.detector.mockRejectedValueOnce(new Error('synthetic strict validation failure'))
     await expect(f.service.start({ ...f.action(), appId: 4000, groupSize: 3 })).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    expect(f.service.state()).toMatchObject({ status: 'running', connectionPending: true })
+    expect(f.host.stop).not.toHaveBeenCalled()
     expect(f.host.apply).not.toHaveBeenCalled()
     expect(monitor).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(f.service.state().connectionPending).toBeUndefined()
+    expect(f.service.state().error).toBeNull()
   })
 
   it('still stops a changed Steam identity observed through the lightweight reader', async () => {
@@ -91,25 +99,60 @@ describe('local simulation monitor reliability', () => {
     expect(JSON.stringify(f.events)).not.toContain('synthetic-private')
   })
 
-  it('allows at most two temporary failures and then stops on the third consecutive failure', async () => {
+  it('parks through a ten-minute outage and resumes the original helper only after both binding checks recover', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const original = await f.service.start({ ...f.action(), appId: 4000 })
+    f.detector.mockRejectedValue(new Error('synthetic-cim-error'))
+    f.reportAvailability(false)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(f.service.state()).toMatchObject({ status: 'running', appId: 4000, connectionPending: true })
+    await expect(f.service.start({ ...f.action(), appId: 4000, groupSize: 2 })).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    await expect(f.service.start({ ...f.action(), appId: 550, playSessionPolicy: 'prefer-local' })).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    await expect(f.service.inspect({ ...f.action(), appId: 4000 })).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' })
+    expect(f.host.stop).not.toHaveBeenCalled()
+    f.detector.mockResolvedValue(context)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.service.state().connectionPending).toBe(true)
+    f.reportAvailability(true)
+    expect(f.service.state()).toEqual(original)
+    expect(f.host.begin).toHaveBeenCalledOnce()
+    expect(f.host.apply).not.toHaveBeenCalled()
+    expect(f.host.read).not.toHaveBeenCalled()
+  })
+
+  it('allows manual stop while waiting and ignores late recovery from the old lease', async () => {
     vi.useFakeTimers()
     const f = fixture()
     await f.service.start({ ...f.action(), appId: 4000 })
-    f.detector.mockRejectedValue(new Error('synthetic-cim-error'))
-    await vi.advanceTimersByTimeAsync(6000)
-    expect(f.service.state().status).toBe('running')
-    expect(f.host.stop).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(3000)
-    expect(f.service.state()).toMatchObject({ status: 'error', error: { code: 'LOCAL_APP_CONTEXT_UNAVAILABLE' } })
+    f.reportAvailability(false)
+    expect(f.service.state().connectionPending).toBe(true)
+    await f.service.stop(f.action())
+    f.reportAvailability(true)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(f.service.state()).toMatchObject({ status: 'idle', appId: null })
+    expect(f.service.state().connectionPending).toBeUndefined()
+    expect(f.host.begin).toHaveBeenCalledOnce()
+    expect(f.host.apply).not.toHaveBeenCalled()
+  })
+
+  it('stops on an interrupted partially submitted edit without automatically replaying either batch', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    await f.service.start({ ...f.action(), appId: 4000, unverifiedPresence: { status: 'First' } })
+    vi.mocked(f.host.apply).mockResolvedValueOnce(read).mockImplementationOnce(async () => {
+      f.reportAvailability(false)
+      throw new DomainError('LOCAL_APP_CONTEXT_UNAVAILABLE', 'synthetic offline')
+    })
+    await expect(f.service.start({ ...f.action(), appId: 4000, unverifiedPresence: { desc: 'Second' } })).rejects.toMatchObject({ code: 'LOCAL_APP_SET_REJECTED' })
+    expect(f.service.state()).toMatchObject({ status: 'error', error: { code: 'LOCAL_APP_SET_REJECTED' } })
     expect(f.host.stop).toHaveBeenCalledOnce()
-    expect(f.events).toContainEqual(expect.objectContaining({ stage: 'monitor-stop', count: 3 }))
-    const checks = f.detector.mock.calls.length
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(f.detector).toHaveBeenCalledTimes(checks)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(f.host.apply).toHaveBeenCalledTimes(3)
     expect(f.host.begin).toHaveBeenCalledOnce()
   })
 
-  it('resets the transient failure budget after a successful observation', async () => {
+  it('resumes observation after repeated independent outages', async () => {
     vi.useFakeTimers()
     const f = fixture()
     await f.service.start({ ...f.action(), appId: 4000 })

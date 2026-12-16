@@ -1,3 +1,5 @@
+.steam-cached-accounts-panel .game-status-section-title h2 { margin: 0 0 6px; font-size: 18px; }
+.steam-cached-accounts-panel .game-status-section-title .game-status-actions { margin-top: 0; }
 .steam-cached-accounts-panel .game-status-key-table-wrap,
 .steam-authenticator-panel .game-status-key-table-wrap { max-width: 100%; overflow: auto; }
 .steam-cached-accounts-panel .game-status-key-table,
@@ -60,7 +62,9 @@
 .steam-account-note-dialog { width: min(420px, calc(100vw - 40px)); }
 .steam-account-note-dialog p { color: var(--muted); font-size: 12px; line-height: 1.7; }
 .steam-account-note-dialog textarea { width: 100%; min-height: 90px; resize: vertical; }
-.steam-account-switch-help p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; }
+.steam-account-switch-help { border-left-color: var(--yellow); }
+.steam-account-switch-help strong { color: var(--yellow); }
+.steam-account-switch-help p { margin: 4px 0 0; }
 .steam-authenticator-enrollment-form { display: grid; gap: 14px; max-width: 580px; margin-top: 20px; }
 .steam-authenticator-enrollment-form > button { justify-self: start; }
 .steam-authenticator-enrollment .game-status-binding { margin-top: 20px; }

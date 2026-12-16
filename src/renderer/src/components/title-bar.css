@@ -19,7 +19,6 @@
 .window-titlebar-caption { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding: 0 13px; }
 .window-titlebar-logo { flex: 0 0 22px; width: 22px; height: 22px; object-fit: contain; }
 .window-titlebar-name { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
-.window-titlebar-project { flex-shrink: 0; padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--panel-2); font-size: 9px; font-weight: 500; letter-spacing: .09em; }
 .window-titlebar.unfocused .window-titlebar-caption { color: var(--muted); }
 .window-titlebar.unfocused .window-titlebar-logo { opacity: .75; }
 .window-titlebar-controls { display: flex; flex: 0 0 auto; align-items: stretch; -webkit-app-region: no-drag; }
@@ -29,4 +28,3 @@
 .window-titlebar-controls svg { stroke: currentColor; stroke-width: 1.35; pointer-events: none; }
 .window-titlebar-controls > button:focus-visible { outline-offset: -3px; }
 .window-titlebar-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-@media (max-width: 620px) { .window-titlebar-project { display: none; } }

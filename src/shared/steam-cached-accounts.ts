@@ -1,6 +1,6 @@
 export type SteamCachedAccountsError = 'STEAM_CACHE_UNAVAILABLE' | 'STEAM_CACHE_INVALID' | 'STEAM_CACHE_CHANGED' |
-  'STEAM_CACHE_BUSY' | 'STEAM_CACHE_GAME_RUNNING' | 'STEAM_CACHE_EXIT_UNCONFIRMED' | 'STEAM_CACHE_LAUNCH_FAILED' |
-  'STEAM_CACHE_WRITE_FAILED' | 'STEAM_CACHE_CLIENT_CHANGED' | 'STEAM_CACHE_RECOVERY_REQUIRED' | 'STEAM_CACHE_ACTIVITY_UNAVAILABLE' | 'STEAM_CACHE_ACTION_UNAVAILABLE'
+  'STEAM_CACHE_BUSY' | 'STEAM_CACHE_EXIT_UNCONFIRMED' | 'STEAM_CACHE_LAUNCH_FAILED' |
+  'STEAM_CACHE_WRITE_FAILED' | 'STEAM_CACHE_CLIENT_CHANGED' | 'STEAM_CACHE_RECOVERY_REQUIRED' | 'STEAM_CACHE_ACTION_UNAVAILABLE'
 
 export interface SteamCachedAccount {
   steamId: string
@@ -35,6 +35,7 @@ export function isSteamCachedAccountQuickAction(action: unknown): action is Stea
 }
 export interface SteamCachedAccountActionResult { performed: boolean; state?: SteamCachedAccountsSnapshot }
 export interface SteamCachedAccountsApi {
+  openClient(): Promise<void>
   state(): Promise<SteamCachedAccountsSnapshot>
   switchAccount(input: SteamCachedAccountSwitch): Promise<SteamCachedAccountsSnapshot>
   action?(input: SteamCachedAccountAction): Promise<SteamCachedAccountActionResult>

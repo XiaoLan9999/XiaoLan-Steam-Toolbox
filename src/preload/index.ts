@@ -8,6 +8,8 @@ import type { LocalAppSimulationSnapshot } from '../shared/local-app-simulation'
 import type { StatusCopySnapshot } from '../shared/status-copy'
 import type { PersonaLockSnapshot } from '../shared/persona-lock'
 import type { WindowUiState } from '../shared/window-ui'
+import type { ListSyncSummary } from '../shared/list-sync'
+import type { CloudAccountState, CloudPreview, CloudProfileStatus, CloudSteamLinks } from '../shared/toolbox-cloud'
 import type { SteamCachedAccountsSnapshot, SteamCachedAccountActionResult } from '../shared/steam-cached-accounts'
 import type { SteamAuthenticatorSnapshot } from '../shared/steam-authenticator'
 import type { SteamAuthenticatorExportResult } from '../shared/steam-authenticator'
@@ -33,6 +35,26 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<IpcResult<T>> =
   ipcRenderer.invoke(channel, ...args) as Promise<IpcResult<T>>
 
 const api: SteamFriendCommenterApi = {
+  cloud: {
+    state: () => invoke<CloudAccountState>('cloud:state'),
+    authenticate: (mode, input) => invoke<CloudAccountState>('cloud:authenticate', mode, input),
+    logout: id => invoke<CloudAccountState>('cloud:logout', id),
+    steamLinks: id => invoke<CloudSteamLinks>('cloud:steamLinks', id),
+    bindSteam: (sessionId, accountId) => invoke<CloudSteamLinks>('cloud:bindSteam', sessionId, accountId),
+    unbindSteam: (sessionId, steamId) => invoke<CloudSteamLinks>('cloud:unbindSteam', sessionId, steamId),
+    inspect: target => invoke<CloudPreview>('cloud:inspect', target),
+    upload: (target, revision) => invoke<CloudPreview>('cloud:upload', target, revision),
+    download: (target, revision) => invoke<CloudPreview>('cloud:download', target, revision),
+    auto: (target, enabled, revision) => invoke<CloudPreview>('cloud:auto', target, enabled, revision),
+    status: target => invoke<CloudProfileStatus>('cloud:status', target)
+  },
+  listSync: {
+    inspect: target => invoke<ListSyncSummary>('listSync:inspect', target),
+    upload: (target, revision) => invoke<ListSyncSummary>('listSync:upload', target, revision),
+    download: (target, revision) => invoke<ListSyncSummary>('listSync:download', target, revision),
+    inspectReview: accountId => invoke<ListSyncSummary>('listSync:inspectReview', accountId),
+    importReview: (accountId, revision) => invoke<ListSyncSummary>('listSync:importReview', accountId, revision)
+  },
   steamCompatibility: {
     state: () => invoke<SteamCompatibilityState>('steamCompatibility:state'),
     check: () => invoke<SteamCompatibilityState>('steamCompatibility:check')
@@ -64,6 +86,7 @@ const api: SteamFriendCommenterApi = {
   },
   setWindowCloseMode: mode => invoke<void>('settings:windowClose', mode),
   cachedAccounts: {
+    openClient: () => invoke<void>('cachedAccounts:openClient'),
     action: input => invoke<SteamCachedAccountActionResult>('cachedAccounts:action', input),
     avatar: input => invoke<string | null>('cachedAccounts:avatar', input),
     restoreHidden: () => invoke<SteamCachedAccountsSnapshot>('cachedAccounts:restoreHidden'),
@@ -152,9 +175,9 @@ const api: SteamFriendCommenterApi = {
   activateAccount: (accountId) => invoke<AppSnapshot>('account:activate', accountId),
   refreshAccountStatus: (accountId) => invoke<AccountView>('account:refreshStatus', accountId),
   removeAccount: (accountId) => invoke<void>('account:remove', accountId),
-  startQrLogin: () => invoke<AuthStartResult>('auth:startQr'),
-  startCredentialsLogin: (accountName, password) =>
-    invoke<AuthStartResult>('auth:startCredentials', accountName, password),
+  startQrLogin: expectedSteamId => invoke<AuthStartResult>('auth:startQr', expectedSteamId),
+  startCredentialsLogin: (accountName, password, expectedSteamId) =>
+    invoke<AuthStartResult>('auth:startCredentials', accountName, password, expectedSteamId),
   submitSteamGuard: (loginId, code) => invoke<void>('auth:submitGuard', loginId, code),
   cancelLogin: (loginId) => invoke<void>('auth:cancel', loginId),
   syncFriends: (accountId) => invoke<number>('friends:sync', accountId),

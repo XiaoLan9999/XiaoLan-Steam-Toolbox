@@ -163,6 +163,7 @@ function auditFile(file, mode) {
   if (/(?:^|\/)(?:node_modules|out|dist|data|backups?|logs?|\.git|\.vite|\.cache|\.tmp)(?:\/|$)/i.test(file) ||
       /(?:^|\/)\.env(?:\..*)?$/i.test(file) && !file.endsWith('.env.example') ||
       /\.(?:sqlite3?|db)(?:[-.].*)?$/i.test(file) ||
+      /(?:^|\/)toolbox-cloud-session\.bin(?:\..*\.tmp)?$/i.test(file) ||
       /\.(?:log|bak|dmp|exe|dll|asar|zip|7z|tar|gz|pfx|p12|pem|key|tsbuildinfo)$/i.test(file) ||
       /(?:^|\/)(?:cookies?|credentials?|secrets?|tokens?)\.json$/i.test(file) ||
       /(?:^|\/)maFiles(?:\/|$)|\.mafile$|\.rescue\.json$|(?:^|\/)\.authenticator-.*\.tmp$|(?:^|\/)(?:steam-authenticators\.vault|steam-account-switch\.recovery|steam-authenticator-setup\.pending|steam-authenticator-confirmations\.safety)\.json$/i.test(file)) {

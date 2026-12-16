@@ -1,0 +1,13 @@
+.list-sync-source {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 12px 15px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.list-sync-source legend { padding: 0 5px; color: var(--text); font-size: 13px; font-weight: 600; }
+.list-sync-source p { margin: 0 0 8px; }
+.list-sync-source label { display: grid; gap: 5px; margin: 12px 0; font-size: 12px; }
+.list-sync-source input { width: 100%; min-width: 0; }
+.list-sync-source .settings-transfer-actions { margin: 0; }
+.list-sync-source p[role] { margin: 8px 0 0; }

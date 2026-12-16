@@ -82,14 +82,20 @@ describe('packaging privacy boundary', () => {
     'accounts.json',
     'maFiles/fixture.maFile',
     'steam-authenticators.vault.json',
+    'toolbox-cloud-session.bin',
+    'toolbox-cloud-session.bin.fixture.tmp',
     'steam-account-switch.recovery.json',
     '.env'
   ])('does not select private diagnostics or runtime data %s', path => {
     expect(selected(path, config.files)).toBe(false)
   })
 
-  it('copies only the reviewed logo and five production workers, never whole resource directories', () => {
+  it('copies only the reviewed logo and six production workers, never whole resource directories', () => {
     expect(config.extraResources).toEqual([{
+      from: 'resources/steam-switch',
+      to: 'steam-switch',
+      filter: ['steam-switch-host-x64.exe']
+    }, {
       from: 'resources/persona-lock',
       to: 'persona-lock',
       filter: ['persona-lock-host-x64.exe']
@@ -121,6 +127,9 @@ describe('packaging privacy boundary', () => {
     const persona = config.extraResources.find(resource => resource.to === 'persona-lock')!.filter!
     expect(selected('persona-lock-host-x64.exe', persona)).toBe(true)
     for (const file of ['persona-lock-host-test.exe', 'persona-native-rtti-static.json', 'state.sqlite3', 'Cookies', '.env']) expect(selected(file, persona)).toBe(false)
+    const switcher = config.extraResources.find(resource => resource.to === 'steam-switch')!.filter!
+    expect(selected('steam-switch-host-x64.exe', switcher)).toBe(true)
+    for (const file of ['steam-switch-host-test.exe', 'host-fixture.tmp.exe', 'steam-account-switch.recovery.json', 'loginusers.vdf', 'config.vdf', '.env']) expect(selected(file, switcher)).toBe(false)
     expect((config.win as { icon: string }).icon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).installerIcon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).uninstallerIcon).toBe('build/icon.ico')

@@ -1,4 +1,6 @@
 const messages = new Map<string, string>([
+  ['Steam 确认的是另一个账号，请核对所选 SteamID 后重新授权', 'Steam confirmed a different account. Check the selected SteamID and authorize again.'],
+  ['请选择有效的 Steam 账号', 'Select a valid Steam account.'],
   ['Steam 授权已完成，但 Community 网络连接失败；请检查浏览器能否访问 Steam 社区及当前代理或加速器设置', 'Steam authorization succeeded, but the Community network connection failed. Check browser access to Steam Community and your proxy or accelerator settings'],
   ['请先切换到需要检查的账号', 'Switch to the account you want to check first.'],
   ['账号正在登录或恢复，请稍后检查', 'The account is signing in or recovering. Check again shortly.'],

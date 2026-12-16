@@ -382,7 +382,6 @@ export function ComposerPanel({
 
       <aside className="composer-aside">
         <section className="card preview-card">
-          <span className="eyebrow">STEAM PREVIEW</span>
           <h3>{t('首位好友留言预览', 'Preview for the first friend')}</h3>
           <div className="steam-comment-preview">
             <div className="preview-author">
@@ -424,7 +423,6 @@ export function ComposerPanel({
             <button className="modal-close" disabled={submitting} onClick={closeConfirmation}>
               ×
             </button>
-            <p className="eyebrow">FINAL CONFIRMATION</p>
             <h2>{t('确认资料页公开留言', 'Confirm public profile comments')}</h2>
             <dl className="confirm-facts">
               <div>

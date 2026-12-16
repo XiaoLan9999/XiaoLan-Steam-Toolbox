@@ -7,6 +7,7 @@ import { FriendsPanel } from './components/FriendsPanel'
 import { HistoryPanel } from './components/HistoryPanel'
 import { LoginModal } from './components/LoginModal'
 import { SettingsModal } from './components/SettingsModal'
+import { ToolboxCloudDialog } from './components/ToolboxCloudPanel'
 import ArtworkToolsPanel from './components/ArtworkToolsPanel'
 import { AccountStatusPanel } from './components/AccountStatusPanel'
 import { UpdateNotice } from './components/UpdateNotice'
@@ -40,6 +41,7 @@ restoreCachedTheme()
 type Tab = 'home' | 'friends' | 'compose' | 'history' | 'tools' | 'screenshots' | 'game-status' | 'steam-accounts' | 'authenticator'
 
 const cachedAccountsApi: SteamCachedAccountsApi | undefined = window.steamCommenter.cachedAccounts ? {
+  openClient: async () => unwrap(await window.steamCommenter.cachedAccounts!.openClient()),
   action: async input => unwrap(await window.steamCommenter.cachedAccounts!.action!(input)),
   avatar: async input => unwrap(await window.steamCommenter.cachedAccounts!.avatar!(input)),
   restoreHidden: async () => unwrap(await window.steamCommenter.cachedAccounts!.restoreHidden!()),
@@ -128,7 +130,20 @@ export default function App(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('home')
   const [selectedFriends, setSelectedFriends] = useState<Set<string>>(new Set())
   const [loginOpen, setLoginOpen] = useState(false)
+  const [loginTarget, setLoginTarget] = useState<Pick<AccountView, 'steamId' | 'displayName'> | undefined>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [cloudOpen, setCloudOpen] = useState(false)
+  const [cloudUser, setCloudUser] = useState<string | null>(null)
+  const cloudApi = window.steamCommenter?.cloud
+  useEffect(() => {
+    if (!cloudApi || cloudOpen) return
+    let live = true
+    void cloudApi.state().then(response => {
+      if (live) setCloudUser(response.ok ? response.data.username : null)
+    }).catch(() => { if (live) setCloudUser(null) })
+    return () => { live = false }
+  }, [cloudApi, cloudOpen])
+  const panelVisible = !settingsOpen && !loginOpen && !cloudOpen
   const [busy, setBusy] = useState<string | null>(null)
   const [fatalError, setFatalError] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -163,24 +178,35 @@ export default function App(): React.JSX.Element {
     return refreshController.current?.refresh() ?? Promise.resolve()
   }, [])
 
-  useEffect(() => {
-    let mounted = true
-    const saver = createRendererEnergySaver({ onChange: active => {
-      if (!mounted) return
-      backgroundUi.current = active
-      if (active) backgroundDirty.current = true
-      if (!active && backgroundDirty.current) {
-        backgroundDirty.current = false
-        void refreshController.current?.refresh()
-      }
-    } })
-    energySaver.current = saver
-    return () => { mounted = false; saver.dispose(); if (energySaver.current === saver) energySaver.current = null }
+  const applyEnergy = useCallback((enabled: boolean, active: boolean) => {
+    energyRevision.current += 1
+    latestEnergy.current = { enabled, active }
+    energySaver.current?.update(enabled, active)
+    setSnapshot(current => current && (current.energySavingEnabled !== enabled || current.energySavingActive !== active)
+      ? { ...current, energySavingEnabled: enabled, energySavingActive: active } : current)
   }, [])
 
   useEffect(() => {
-    energySaver.current?.update(snapshot?.energySavingEnabled !== false, snapshot?.energySavingActive === true)
-  }, [snapshot?.energySavingEnabled, snapshot?.energySavingActive])
+    let mounted = true
+    const saver = createRendererEnergySaver({
+      readWindowState: async () => {
+        const response = await window.steamCommenter.windowUi?.state()
+        return response?.ok ? response.data : undefined
+      },
+      onForeground: enabled => applyEnergy(enabled, false),
+      onChange: active => {
+        if (!mounted) return
+        backgroundUi.current = active
+        if (active) backgroundDirty.current = true
+        if (!active && backgroundDirty.current) {
+          backgroundDirty.current = false
+          void refreshController.current?.refresh()
+        }
+      }
+    })
+    energySaver.current = saver
+    return () => { mounted = false; saver.dispose(); if (energySaver.current === saver) energySaver.current = null }
+  }, [applyEnergy])
 
   useEffect(() => {
     const controller = createSnapshotRefresh(async () => {
@@ -188,10 +214,12 @@ export default function App(): React.JSX.Element {
       const loadedEnergyRevision = energyRevision.current
       return { snapshot: unwrap(await window.steamCommenter.getSnapshot()), batchRevision: revision, energyRevision: loadedEnergyRevision }
     }, ({ snapshot: loaded, batchRevision: revision, energyRevision: loadedEnergyRevision }) => {
-      const energy = latestEnergy.current
-      const next = energy && loadedEnergyRevision < energyRevision.current
+      // A newer event has already updated the saver. Replaying it here could
+      // cancel a foreground probe that began while the snapshot was loading.
+      const energy = loadedEnergyRevision < energyRevision.current ? latestEnergy.current : null
+      const next = energy
         ? { ...loaded, energySavingEnabled: energy.enabled, energySavingActive: energy.active } : loaded
-      energySaver.current?.update(next.energySavingEnabled !== false, next.energySavingActive === true)
+      if (!energy) energySaver.current?.update(next.energySavingEnabled !== false, next.energySavingActive === true)
       if (backgroundUi.current && initialSnapshotLoaded.current) {
         backgroundDirty.current = true
         return
@@ -213,10 +241,7 @@ export default function App(): React.JSX.Element {
     void controller.refresh()
     const unsubscribe = window.steamCommenter.onEvent((event: AppEvent) => {
       if (event.type === 'energySavingChanged') {
-        energyRevision.current += 1
-        latestEnergy.current = { enabled: event.enabled, active: event.active }
-        energySaver.current?.update(event.enabled, event.active)
-        setSnapshot(current => current ? { ...current, energySavingEnabled: event.enabled, energySavingActive: event.active } : current)
+        applyEnergy(event.enabled, event.active)
         return
       }
       if (backgroundUi.current && ['snapshotChanged', 'friendPolicyChanged', 'batchProgress', 'updateChanged', 'steamCompatibilityChanged'].includes(event.type)) {
@@ -248,7 +273,7 @@ export default function App(): React.JSX.Element {
       controller.dispose()
       if (refreshController.current === controller) refreshController.current = null
     }
-  }, [pushToast])
+  }, [applyEnergy, pushToast])
 
   useEffect(() => {
     setSelectedFriends(new Set())
@@ -290,6 +315,11 @@ export default function App(): React.JSX.Element {
     if (account.id === snapshot?.activeAccountId) return
     setSelectedFriends(new Set())
     await runAction(t('正在切换账号', 'Switching accounts'), async () => unwrap(await window.steamCommenter.activateAccount(account.id)))
+  }
+
+  const signInAgain = (account: AccountView): void => {
+    setLoginTarget({ steamId: account.steamId, displayName: account.displayName })
+    setLoginOpen(true)
   }
 
   const removeAccount = async (account: AccountView): Promise<void> => {
@@ -411,23 +441,23 @@ export default function App(): React.JSX.Element {
 
       <main className="workspace">
         {tab === 'home' ? <WelcomePanel snapshot={snapshot} onNavigate={setTab} onLogin={() => setLoginOpen(true)} onSettings={() => setSettingsOpen(true)}
+          cloudUser={cloudUser} onCloud={cloudApi ? () => setCloudOpen(true) : undefined}
           connectionNotice={activeAccount && <SessionRecoveryNotice account={activeAccount} busy={Boolean(busy)}
             onRetry={() => void runAction(t('正在重新连接保存的账号', 'Reconnecting the saved account'), async () => unwrap(await window.steamCommenter.refreshAccountStatus(activeAccount.id)))}
-            onSignIn={() => setLoginOpen(true)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
+            onSignIn={() => signInAgain(activeAccount)} />} /> : tab === 'steam-accounts' || tab === 'authenticator' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
-                <p>{tab === 'steam-accounts' ? t('双击客户端缓存账号 · 强制结束 Steam 后切换', 'Double-click a cached client account · Force-close Steam and switch') : t('导入已有 maFile · 本机加密保存 · 显示 Steam Guard 验证码', 'Import an existing maFile · Encrypted local storage · Steam Guard codes')}</p></div>
+              <h1>{tab === 'steam-accounts' ? t('Steam 账号切换', 'Steam account switcher') : t('本地手机令牌', 'Local authenticators')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={!settingsOpen && !loginOpen} />
-              : tab === 'authenticator' && authenticatorApi ? <SteamAuthenticatorPanel api={authenticatorApi} confirmationsApi={authenticatorConfirmationsApi} enrollmentApi={authenticatorEnrollmentApi} selectedSteamId={activeAccount?.steamId ?? null} visible={!settingsOpen && !loginOpen} />
+            <section className="content">{tab === 'steam-accounts' && cachedAccountsApi ? <SteamCachedAccountsPanel api={cachedAccountsApi} visible={panelVisible} />
+              : tab === 'authenticator' && authenticatorApi ? <SteamAuthenticatorPanel api={authenticatorApi} confirmationsApi={authenticatorConfirmationsApi} enrollmentApi={authenticatorEnrollmentApi} selectedSteamId={activeAccount?.steamId ?? null} visible={panelVisible} />
               : <p>{t('组件暂不可用，请重新打开完整的新版本', 'This component is unavailable; reopen the complete new version')}</p>}</section>
           </>
         ) : tab === 'game-status' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('游戏状态与自定义', 'Game status & presence')}</h1><p>{t('自定义游戏显示 · 实际游玩参数实验性修改', 'Custom game presence · Experimental live-game status editing')}</p></div>
+              <h1>{t('游戏状态与自定义', 'Game status & presence')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
             <section className="content"><GameStatusPanel activeAccount={activeAccount} api={gameStatusApi} localSimulationApi={localAppSimulationApi} statusCopyApi={statusCopyApi} personaLockApi={personaLockApi} /></section>
@@ -435,18 +465,18 @@ export default function App(): React.JSX.Element {
         ) : tab === 'screenshots' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('Steam 截图工具', 'Steam screenshots')}</h1><p>{t('选择用户与游戏 · 准备本地截图 · 从 Steam 上传', 'Choose a user and game · Prepare screenshots · Upload from Steam')}</p></div>
+              <h1>{t('Steam 截图工具', 'Steam screenshots')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content"><ScreenshotToolsPanel visible={!settingsOpen && !loginOpen} runAction={runAction} /></section>
+            <section className="content"><ScreenshotToolsPanel visible={panelVisible} runAction={runAction} /></section>
           </>
         ) : tab === 'tools' ? (
           <>
             <header className="topbar tools-topbar">
-              <div><h1>{t('艺术作品与小工具', 'Artwork & tools')}</h1><p>{t('长图上传助手 · 背景裁剪预览', 'Long artwork assistant · Background crop preview')}</p></div>
+              <h1>{t('艺术作品与小工具', 'Artwork & tools')}</h1>
               <button className="ghost" onClick={() => setTab('home')}>{t('返回首页', 'Back home')}</button>
             </header>
-            <section className="content"><ArtworkToolsPanel account={activeAccount} visible={!settingsOpen && !loginOpen && !busy} /></section>
+            <section className="content"><ArtworkToolsPanel account={activeAccount} visible={panelVisible && !busy} /></section>
           </>
         ) : activeAccount ? (
           <>
@@ -475,7 +505,7 @@ export default function App(): React.JSX.Element {
             <section className="content">
               <SessionRecoveryNotice account={activeAccount} busy={Boolean(busy)}
                 onRetry={() => void runAction(t('正在重新连接保存的账号', 'Reconnecting the saved account'), async () => unwrap(await window.steamCommenter.refreshAccountStatus(activeAccount.id)))}
-                onSignIn={() => setLoginOpen(true)} />
+                onSignIn={() => signInAgain(activeAccount)} />
               {tab === 'friends' && (
                 <FriendsPanel
                   snapshot={snapshot}
@@ -503,7 +533,6 @@ export default function App(): React.JSX.Element {
             <div className="welcome-orbit">
               <div>S</div>
             </div>
-            <p className="eyebrow">LOCAL-FIRST STEAM TOOL</p>
             <h1>{t('先连接一个 Steam 账号', 'Connect a Steam account')}</h1>
             <p>{t('使用 Steam 手机应用扫码最安全。应用只保存 DPAPI 加密后的自动登录令牌，不保存密码', 'Scan with the Steam mobile app. Only DPAPI-encrypted login tokens are stored, never passwords')}</p>
             <button className="primary" onClick={() => setLoginOpen(true)}>
@@ -529,8 +558,12 @@ export default function App(): React.JSX.Element {
           </div>
         ))}
       </div>
-      <LoginModal open={loginOpen} onClose={() => setLoginOpen(false)} onSuccess={refresh} />
-      {settingsOpen && <SettingsModal snapshot={snapshot} onClose={() => setSettingsOpen(false)} runAction={runAction} />}
+      <LoginModal open={loginOpen} target={loginTarget} onClose={() => { setLoginOpen(false); setLoginTarget(undefined) }} onSuccess={refresh} />
+      {settingsOpen && <SettingsModal snapshot={snapshot} onClose={() => setSettingsOpen(false)} runAction={runAction}
+        onCloud={cloudApi ? () => { setSettingsOpen(false); setCloudOpen(true) } : undefined} />}
+      {cloudOpen && !loginOpen && cloudApi && <ToolboxCloudDialog api={cloudApi} account={activeAccount ?? undefined}
+        runAction={runAction} onClose={() => setCloudOpen(false)}
+        onSteamLogin={account => account ? signInAgain(account) : setLoginOpen(true)} />}
     </div></I18nProvider>
   )
 }

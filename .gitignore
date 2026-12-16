@@ -31,6 +31,8 @@ integrations/asf-status-copy/plugin/
 maFiles/
 *.[mM][aA][fF][iI][lL][eE]
 steam-authenticators.vault.json
+toolbox-cloud-session.bin
+toolbox-cloud-session.bin.*.tmp
 steam-account-switch.recovery.json
 steam-authenticator-setup.pending.json
 steam-authenticator-confirmations.safety.json

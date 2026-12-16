@@ -79,6 +79,9 @@ export class StatusCopyService {
     }
     return structuredClone(this.value)
   }
+  hasSessionWork(): boolean {
+    return Boolean(this.backend || this.operation || this.retirement || this.retirementUnknown || this.value.busy)
+  }
   private action(input: StatusCopyAction): { id: string; steamId: string } {
     const active = this.options.getActiveAccount()
     if (this.disposed || !active || !individual(active.steamId) || !input || input.accountId !== active.id || input.accountId !== this.value.accountId || input.sessionId !== this.value.sessionId || active.steamId !== this.value.targetSteamId) throw failure('COPY_SESSION_CHANGED')

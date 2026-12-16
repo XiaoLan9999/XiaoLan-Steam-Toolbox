@@ -165,7 +165,12 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('compiled
       expect(result.status, result.stdout + result.stderr).toBe(0)
       expect(inspectNativeWorker(readFileSync(file), architecture).bytes).toBeGreaterThan(1000)
     }
-  })
+    // On shared Windows runners, starting a newly compiled executable can take
+    // longer than a protocol test. Check cold startup once with no owned handles.
+    const startup = cleanupProfile('empty', 20_000)
+    expect(startup.stages).toEqual(['cleanup-complete'])
+    expect(startup.metadata.fixtureCalls).toBe(0)
+  }, 30_000)
   afterEach(() => {
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill()
     children.clear()
@@ -184,8 +189,9 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('compiled
     expect(result.stderr).toBe('')
     return JSON.parse(result.stdout) as { ok: boolean; code?: string; selectedInterfaces?: { friends: string; user: string; utils: string }; requested: string[] }
   }
-  function cleanupProfile(profile: string) {
-    const result = spawnSync(testExe, ['--test-cleanup', profile], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+  function cleanupProfile(profile: string, timeout = 5000) {
+    const result = spawnSync(testExe, ['--test-cleanup', profile], { encoding: 'utf8', windowsHide: true, timeout })
+    if (result.error) throw result.error
     expect(result.status, result.stderr).toBe(0)
     expect(result.stderr).toBe('')
     const values = result.stdout.trim().split('\n').map(line => JSON.parse(line))

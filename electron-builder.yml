@@ -10,6 +10,10 @@ files:
   - package.json
 asar: true
 extraResources:
+  - from: resources/steam-switch
+    to: steam-switch
+    filter:
+      - steam-switch-host-x64.exe
   - from: resources/persona-lock
     to: persona-lock
     filter:

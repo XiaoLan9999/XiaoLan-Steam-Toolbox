@@ -27,6 +27,34 @@ function render(state: AppSnapshot, language: 'zh-CN' | 'en' = 'zh-CN') {
 }
 
 describe('toolbox welcome home', () => {
+  it('keeps the toolbox identity separate from the selected Steam profile and its session state', () => {
+    const state = snapshot()
+    state.accounts[0]!.sessionState = 'expired'
+    state.accounts[0]!.avatarUrl = 'https://example.invalid/fixture.png'
+    const actions = { onNavigate: vi.fn(), onLogin: vi.fn(), onSettings: vi.fn(), onCloud: vi.fn() }
+    const html = renderToStaticMarkup(<I18nProvider language="en"><WelcomePanel snapshot={state}
+      cloudUser="Fixture User" {...actions} /></I18nProvider>)
+    expect(html).toContain('Selected: Synthetic Friend')
+    expect(html).toContain('Sign-in required')
+    expect(html).toContain('src="https://example.invalid/fixture.png"')
+    expect(html).toContain('referrerPolicy="no-referrer"')
+    expect(html).toContain('Add Steam account')
+    expect(html).toContain('Toolbox account')
+    expect(html).toContain('Fixture User')
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
+  it('keeps both account actions available when Steam and the toolbox are signed out', () => {
+    const state = snapshot()
+    state.accounts = []
+    state.activeAccountId = null
+    const { html } = render(state)
+    expect(html).toContain('工具箱账号')
+    expect(html).toContain('添加账号（Steam）')
+    expect(html).not.toContain('welcome-cloud-user')
+    expect(html).not.toContain('已登录')
+  })
+
   it('shows the connection recovery notice on home without starting other work', () => {
     const actions = { onNavigate: vi.fn(), onLogin: vi.fn(), onSettings: vi.fn() }
     const html = renderToStaticMarkup(<I18nProvider language="en"><WelcomePanel snapshot={snapshot()} {...actions}
@@ -42,7 +70,8 @@ describe('toolbox welcome home', () => {
     expect(html).not.toContain(language === 'en' ? 'Your Steam tools, in one place' : '你的 Steam 工具，都在这里')
     expect(html).not.toContain(language === 'en' ? 'Choose a tool to get started' : '从一项工具开始')
     expect(html).not.toContain('<h1')
-    expect(html).toContain('LOCAL PROJECT')
+    expect(html).not.toContain('LOCAL PROJECT')
+    expect(html).not.toContain('toolbox-home-card-mark')
     expect((html.match(/class="toolbox-home-card"/g) ?? [])).toHaveLength(6)
     expect(html).toContain(language === 'en' ? 'Open account switcher' : '打开账号切换')
     expect(html).toContain(language === 'en' ? 'Open authenticators' : '打开手机令牌')
@@ -102,13 +131,13 @@ describe('toolbox welcome home', () => {
     const { html } = render(state)
     expect(html).not.toContain('你的 Steam 工具，都在这里')
     expect(html).not.toContain('从一项工具开始')
-    expect(html).toContain('好友与分组、批量留言、黑名单和持久任务，在独立模块里处理')
+    expect(html).toContain('管理好友分组、黑名单和留言任务')
     expect(html).toContain('当前账号：User.</span>')
     expect(html).not.toContain('打开首页不会启动发送')
     const english = render(state, 'en').html
     expect(english).not.toContain('Your Steam tools, in one place')
     expect(english).not.toContain('Choose a tool to get started')
-    expect(english).toContain('Manage friends, groups, comments, blacklist and durable tasks in one dedicated module')
+    expect(english).toContain('Manage friend groups, the blacklist and comment tasks')
     expect(english).toContain('Selected: User.</span>')
   })
 })

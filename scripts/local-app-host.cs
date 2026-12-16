@@ -28,9 +28,11 @@ internal static class LocalAppHost
     private sealed class Failure : Exception
     {
         internal readonly string Code;
-        internal Failure(string code) { Code = code; }
+        internal readonly bool TemporarilyUnavailable;
+        internal Failure(string code, bool temporarilyUnavailable = false) { Code = code; TemporarilyUnavailable = temporarilyUnavailable; }
     }
     private static Failure Error(string suffix) { return new Failure("LOCAL_APP_" + suffix); }
+    private static Failure UnavailableAccount() { return new Failure("LOCAL_APP_CONTEXT_UNAVAILABLE", true); }
     private static string Quote(string value)
     {
         StringBuilder result = new StringBuilder("\"");
@@ -216,26 +218,41 @@ internal static class LocalAppHost
             catch (ArgumentException) { throw Error("CONTEXT_CHANGED"); }
             catch { throw Error("CONTEXT_UNAVAILABLE"); }
         }
-        private static uint RegistryNumber(object value)
+        private static uint RegistryNumber(RegistryKey active, string name)
         {
+            object value;
+            try { value = active.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames); }
+            catch (System.Security.SecurityException) { return 0; }
+            catch (UnauthorizedAccessException) { return 0; }
+            catch (IOException) { return 0; }
             if (value is int) return unchecked((uint)(int)value);
             if (value is uint) return (uint)value;
-            throw Error("CONTEXT_UNAVAILABLE");
+            return 0;
         }
-        internal void Check()
+        internal bool RegisteredAccountAvailable(uint pid, uint account)
+        {
+            if ((pid != 0 && pid != (uint)SteamPid) || (account != 0 && account != AccountId)) throw Error("CONTEXT_CHANGED");
+            return pid != 0 && account != 0;
+        }
+        internal bool CheckLiveness()
         {
             ProcessMatches(OwnerPid, OwnerStart, null); ProcessMatches(SteamPid, SteamStart, SteamExe);
             try
             {
                 using (RegistryKey active = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess", false))
                 {
-                    if (active == null) throw Error("CONTEXT_UNAVAILABLE");
-                    if (RegistryNumber(active.GetValue("pid", null, RegistryValueOptions.DoNotExpandEnvironmentNames)) != (uint)SteamPid
-                        || RegistryNumber(active.GetValue("ActiveUser", null, RegistryValueOptions.DoNotExpandEnvironmentNames)) != AccountId) throw Error("CONTEXT_CHANGED");
+                    if (active == null) return false;
+                    return RegisteredAccountAvailable(RegistryNumber(active, "pid"), RegistryNumber(active, "ActiveUser"));
                 }
             }
             catch (Failure) { throw; }
-            catch { throw Error("CONTEXT_UNAVAILABLE"); }
+            catch (System.Security.SecurityException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (IOException) { return false; }
+        }
+        internal void Check()
+        {
+            if (!CheckLiveness()) throw UnavailableAccount();
         }
         internal void ValidateDll()
         {
@@ -418,19 +435,24 @@ internal static class LocalAppHost
         public void Check()
         {
             binding.Check();
-            if (!loggedOn(user)) throw Error("CONTEXT_CHANGED");
+            if (!loggedOn(user)) throw UnavailableAccount();
             IntPtr result = Marshal.AllocHGlobal(8);
             try
             {
                 Marshal.WriteInt64(result, 0);
-                if (steamId(user, result) != result || unchecked((ulong)Marshal.ReadInt64(result)) != binding.SteamId) throw Error("IDENTITY_MISMATCH");
+                if (steamId(user, result) != result) throw Error("IDENTITY_MISMATCH");
+                ulong actual = unchecked((ulong)Marshal.ReadInt64(result));
+                if (actual == 0) throw UnavailableAccount();
+                if (actual != binding.SteamId) throw Error("IDENTITY_MISMATCH");
             }
             finally { Marshal.FreeHGlobal(result); }
-            binding.Check(); if (appId(utils) != binding.AppId) throw Error("APP_MISMATCH");
+            binding.Check(); uint currentApp = appId(utils);
+            if (currentApp == 0) throw UnavailableAccount();
+            if (currentApp != binding.AppId) throw Error("APP_MISMATCH");
             binding.Check(); if (!licensed(apps, binding.AppId)) throw Error("NOT_LICENSED");
             binding.Check();
         }
-        public void CheckLiveness() { binding.Check(); }
+        public void CheckLiveness() { binding.CheckLiveness(); }
         public bool Set(string key, string value)
         {
             if (key == GroupSizeKey) return group.Set(value);
@@ -741,11 +763,12 @@ internal static class LocalAppHost
         }
     }
 
-    private static void Reply(string requestId, string op, bool ok, string code, IList<string> accepted, bool mayHaveWritten, SortedDictionary<string, string> fields, int keyCount, string localizedString = null)
+    private static void Reply(string requestId, string op, bool ok, string code, IList<string> accepted, bool mayHaveWritten, SortedDictionary<string, string> fields, int keyCount, string localizedString = null, bool contextAvailable = true)
     {
         StringBuilder line = new StringBuilder("{\"v\":1,\"requestId\":").Append(Quote(requestId)).Append(",\"op\":").Append(Quote(op)).Append(",\"ok\":").Append(ok ? "true" : "false").Append(",\"acceptedKeys\":[");
         for (int index = 0; index < accepted.Count; index++) { if (index > 0) line.Append(','); line.Append(Quote(accepted[index])); }
         line.Append("],\"mayHaveWritten\":").Append(mayHaveWritten ? "true" : "false");
+        if (!contextAvailable) line.Append(",\"contextAvailable\":false");
         if (code != null) line.Append(",\"code\":").Append(Quote(code));
         if (ok && op == "ready") line.Append(",\"identityMatch\":true,\"appMatch\":true,\"licensed\":true,\"selectedInterfaces\":").Append(Interfaces);
         if (fields != null)
@@ -809,6 +832,7 @@ internal static class LocalAppHost
         HashSet<string> recent = new HashSet<string>(StringComparer.Ordinal); Queue<string> recentOrder = new Queue<string>();
         while (true)
         {
+            Request request = null;
             string requestId = "invalid"; List<string> accepted = new List<string>(); bool mayHaveWritten = false;
             try
             {
@@ -824,9 +848,13 @@ internal static class LocalAppHost
                     int wait = (int)Math.Max(1L, Math.Min(remaining, nextGuard - clock.ElapsedMilliseconds));
                     input.Changed.WaitOne(wait); continue;
                 }
-                Request request = Request.Parse(line); requestId = request.RequestId;
+                request = Request.Parse(line); requestId = request.RequestId;
                 if (!recent.Add(requestId)) throw Error("PROTOCOL_INVALID"); recentOrder.Enqueue(requestId); if (recentOrder.Count > 256) recent.Remove(recentOrder.Dequeue());
                 if (request.Op == "stop") { Reply(requestId, "stopped", true, null, accepted, false, null, 0); return 0; }
+#if LOCAL_APP_HOST_TEST
+                FakePresence fixture = api as FakePresence;
+                if (fixture != null && request.Op == "ping") fixture.BeforePing();
+#endif
                 api.Check();
                 if (request.Op == "ping") Reply(requestId, "pong", true, null, accepted, false, null, 0);
                 else if (request.Op == "read") { int count; string localized; SortedDictionary<string, string> values = api.Read(out count, out localized); api.Check(); Reply(requestId, "read", true, null, accepted, false, values, count, localized); }
@@ -840,7 +868,18 @@ internal static class LocalAppHost
                 }
                 lastActivity = clock.ElapsedMilliseconds;
             }
-            catch (Failure failure) { Reply(requestId, "error", false, failure.Code, accepted, mayHaveWritten, null, 0); return 70; }
+            catch (Failure failure)
+            {
+                if (failure.TemporarilyUnavailable && request != null && !mayHaveWritten && accepted.Count == 0)
+                {
+                    // Renew the parent lease only. Never replay the interrupted operation.
+                    bool ping = request.Op == "ping";
+                    Reply(requestId, ping ? "pong" : "error", ping, ping ? null : failure.Code, accepted, false, null, 0, null, false);
+                    lastActivity = clock.ElapsedMilliseconds;
+                    continue;
+                }
+                Reply(requestId, "error", false, failure.Code, accepted, mayHaveWritten, null, 0); return 70;
+            }
             catch { Reply(requestId, "error", false, "LOCAL_APP_INTERNAL_ERROR", accepted, mayHaveWritten, null, 0); return 74; }
         }
     }
@@ -859,6 +898,7 @@ internal static class LocalAppHost
                 if (args[1] == "remove") fixture.Set(GroupSizeKey, null);
                 if (args[1] == "conflict") fixture.ReplaceGroup();
                 if (args[1] == "context") fixture.EndContext();
+                if (args[1] == "offline") fixture.SetOffline();
                 fixture.Dispose(); fixture.Dispose(); fixture.ReportGroupFixture(applied); return 0;
             }
             if ((args.Length == 3 || args.Length == 4) && args[0] == "--test-proto") { CatalogReply("fixture", Proto.Response(Convert.FromBase64String(args.Length == 4 ? args[3] : Console.In.ReadToEnd()), UInt32.Parse(args[1], CultureInfo.InvariantCulture), args[2])); return 0; }
@@ -869,7 +909,7 @@ internal static class LocalAppHost
             api.Check();
             serving = true;
 #if LOCAL_APP_HOST_TEST
-            code = Serve(api, 700);
+            code = Serve(api, args.Length == 2 && args[0] == "--test-fake" && args[1] == "broker-reconnect" ? 15000 : 700);
 #else
             code = Serve(api, 15000);
 #endif
@@ -885,8 +925,9 @@ internal static class LocalAppHost
     {
         private readonly string mode; private readonly NativePresence cleanup; private int writes, fullChecks, idleChecks; private bool disposed;
         private readonly OwnedGroup group;
-        private bool contextEnded;
-        private int groupWrites, sizeWrites;
+        private readonly Binding fixtureBinding = new Binding { SteamPid = 30, AccountId = 40 };
+        private bool contextEnded, offline;
+        private int groupWrites, sizeWrites, pings;
         private int groupKeyReads;
         private readonly SortedDictionary<string, string> values = new SortedDictionary<string, string>(StringComparer.Ordinal) { { "desc", "Fixture baseline" }, { "steam_display", "#Fixture" } };
         internal FakePresence(string value)
@@ -900,6 +941,10 @@ internal static class LocalAppHost
             if (mode == "init-failed") { Dispose(); throw Error("INIT_FAILED"); }
         }
         public bool CleanupOk { get { return cleanup.CleanupOk; } }
+        internal void BeforePing()
+        {
+            if (mode == "broker-reconnect") offline = ++pings <= 2;
+        }
         private List<string> GroupKeys()
         {
             groupKeyReads++;
@@ -910,6 +955,10 @@ internal static class LocalAppHost
         {
             fullChecks++;
             if (contextEnded) throw Error("CONTEXT_CHANGED");
+            bool duringDrop = fullChecks >= 2 && fullChecks <= 5;
+            if (offline || (mode == "logged-off-reconnect" && duringDrop)) throw UnavailableAccount();
+            if (mode == "registry-reconnect" && !fixtureBinding.RegisteredAccountAvailable(30, duringDrop ? 0u : 40u)) throw UnavailableAccount();
+            if (mode == "offline-after-write" && writes > 0) throw UnavailableAccount();
             if (mode == "full-after-start" && fullChecks > 1) throw Error("IDENTITY_MISMATCH");
             if (mode == "identity") throw Error("IDENTITY_MISMATCH"); if (mode == "app") throw Error("APP_MISMATCH"); if (mode == "license") throw Error("NOT_LICENSED");
             if (mode == "context-after-write" && writes > 0) throw Error("CONTEXT_CHANGED");
@@ -918,6 +967,9 @@ internal static class LocalAppHost
         {
             idleChecks++;
             if (contextEnded || mode == "idle-context") throw Error("CONTEXT_CHANGED");
+            if (mode == "registry-reconnect") fixtureBinding.RegisteredAccountAvailable(30, 0);
+            if (mode == "different-account-pid-unknown") fixtureBinding.RegisteredAccountAvailable(0, 41);
+            if (mode == "different-pid-account-unknown") fixtureBinding.RegisteredAccountAvailable(31, 0);
         }
         public bool Set(string key, string value)
         {
@@ -935,7 +987,7 @@ internal static class LocalAppHost
         }
         public SortedDictionary<string, string> Read(out int count, out string localizedString)
         {
-            if (mode == "guard-budget")
+            if (mode == "guard-budget" || mode == "logged-off-reconnect" || mode == "registry-reconnect" || mode == "broker-reconnect")
             {
                 values["fixture_full_checks"] = fullChecks.ToString(CultureInfo.InvariantCulture);
                 values["fixture_idle_checks"] = idleChecks.ToString(CultureInfo.InvariantCulture);
@@ -963,6 +1015,7 @@ internal static class LocalAppHost
         }
         internal void ReplaceGroup() { values[GroupIdKey] = "FAKE_EXTERNAL_GROUP_NEVER_OUTPUT"; }
         internal void EndContext() { contextEnded = true; }
+        internal void SetOffline() { offline = true; }
         internal void ReportGroupFixture(bool applied)
         {
             output.Write("{\"fixtureGroup\":true,\"applied\":" + (applied ? "true" : "false")

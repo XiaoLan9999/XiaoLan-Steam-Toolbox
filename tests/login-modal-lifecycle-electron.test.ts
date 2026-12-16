@@ -34,7 +34,7 @@ const qrResult = id => ok({ loginId: id, mode: 'qr', actionRequired: true, guard
 const snapshot = language => ({ accounts: [], activeAccountId: null, friends: [], friendRemovals: [], friendNameChanges: [], groups: [], emoticons: [], settings: null, batches: [], activeBatch: null, friendPolicies: [], commentScan: null, dataDirectory: 'D:/SyntheticData', language, theme: document.documentElement.dataset.theme,
   updater: initialUpdateState('0.16.7', 'portable'), updatePreferences: DEFAULT_UPDATE_PREFERENCES, security: { secretStorageAvailable: true, secretStorageBackend: 'fixture' } });
 let root;
-async function fixture(language = 'en', theme = 'light') {
+async function fixture(language = 'en', theme = 'light', target) {
   if (root) await act(async () => root.unmount());
   document.documentElement.dataset.theme = theme;
   document.getElementById('root').replaceChildren();
@@ -45,8 +45,8 @@ async function fixture(language = 'en', theme = 'light') {
   let open = true, screen = 'login';
   window.fixtureQr = () => Promise.resolve(image);
   window.steamCommenter = {
-    startQrLogin: () => { const next = pending(); requests.push(next); return next.promise; },
-    startCredentialsLogin: () => { credentialCalls++; if (!allowCredentials) throw new Error('Credential requests are forbidden in this fixture'); const next = pending(); credentialRequests.push(next); return next.promise; },
+    startQrLogin: expected => { check(expected === target?.steamId, 'QR request lost the selected identity'); const next = pending(); requests.push(next); return next.promise; },
+    startCredentialsLogin: (_name, _password, expected) => { check(expected === target?.steamId, 'Credential request lost the selected identity'); credentialCalls++; if (!allowCredentials) throw new Error('Credential requests are forbidden in this fixture'); const next = pending(); credentialRequests.push(next); return next.promise; },
     submitSteamGuard: () => { if (!allowGuard) throw new Error('Guard requests are forbidden in this fixture'); const next = pending(); guardRequests.push(next); return next.promise; },
     cancelLogin: async id => { cancellations.push(id); return ok(undefined); },
     onEvent: listener => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -54,7 +54,7 @@ async function fixture(language = 'en', theme = 'light') {
     openDiagnosticsDirectory: async () => { directoryCalls++; return ok(undefined); }
   };
   const paint = async () => { await act(async () => root.render(<I18nProvider language={language}>{screen === 'login'
-    ? <LoginModal open={open} onClose={() => { closeCalls++; }} onSuccess={async () => { successCalls++; }} />
+    ? <LoginModal open={open} target={target} onClose={() => { closeCalls++; }} onSuccess={async () => { successCalls++; }} />
     : <SettingsModal snapshot={snapshot(language)} onClose={() => { closeCalls++; }} runAction={async (_label, action) => action()} />}</I18nProvider>)); };
   const button = label => [...document.querySelectorAll('button')].find(node => node.textContent === label || node.getAttribute('aria-label') === label);
   const click = async label => { const node = button(label); check(node, 'Missing button: ' + label); await act(async () => node.click()); };
@@ -198,7 +198,9 @@ window.runFixture = async () => {
   }
   checkpoints.push('early-credentials-authentication-events');
 
-  f = await fixture();
+  const selected = { steamId: '76561198000000001', displayName: 'Fixture account' };
+  f = await fixture('en', 'light', selected);
+  check(f.text().includes(selected.displayName) && f.text().includes(selected.steamId), 'Expected web identity is not visible');
   f.enableCredentials(); f.enableGuard();
   await f.click('Account & password');
   await f.submit();

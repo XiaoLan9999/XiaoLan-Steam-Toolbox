@@ -169,10 +169,6 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
   const busy = operation !== null || saving
   const entries = active && snapshot?.secretStorageAvailable ? snapshot.entries : []
   return <section className="game-status-panel steam-authenticator-panel" hidden={!visible} aria-label={t('本地 Steam 令牌', 'Local Steam authenticator')}>
-    <header className="game-status-heading"><div><span className="game-status-eyebrow">STEAM GUARD</span>
-      <h2>{t('本地令牌', 'Local authenticator')}</h2>
-      <p>{t('手动导入已有 SDA .maFile，在本机查看当前验证码', 'Manually import an existing SDA .maFile to view current codes locally')}</p>
-    </div><span className="game-status-badge">{!snapshot ? t('本机令牌', 'Local authenticator') : snapshot.timeSource === 'steam' ? t('Steam 时间', 'Steam time') : t('本机时间', 'Local time')}</span></header>
     <nav className="game-status-tabs steam-authenticator-tabs" aria-label={t('令牌工具', 'Authenticator tools')} role="tablist">
       {([['codes', t('验证码与备份', 'Codes and backups')], ['confirmations', t('交易与市场确认', 'Trade and market')], ['setup', t('新建手机令牌', 'New authenticator')]] as const).map(([value, label]) =>
         <button key={value} role="tab" id={`steam-authenticator-${value}-tab`} aria-controls={`steam-authenticator-${value}-panel`} aria-selected={tab === value}
@@ -180,7 +176,8 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
     </nav>
     <section className="game-status-card" role="tabpanel" id="steam-authenticator-codes-panel" aria-labelledby="steam-authenticator-codes-tab" hidden={tab !== 'codes'}>
       <div className="game-status-section-title"><div><h3>{t('已导入的令牌', 'Imported authenticators')}</h3>
-        <p>{t('文件选择、覆盖确认和删除确认都在系统窗口中完成，页面不接收文件路径、原文或密钥', 'File selection, replacement and removal are confirmed in native windows; this page never receives file paths, file contents or secrets')}</p></div></div>
+        <p>{t('文件选择、覆盖确认和删除确认都在系统窗口中完成，页面不接收文件路径、原文或密钥', 'File selection, replacement and removal are confirmed in native windows; this page never receives file paths, file contents or secrets')}</p></div>
+        {snapshot && <span className="game-status-badge">{snapshot.timeSource === 'steam' ? t('Steam 时间', 'Steam time') : t('本机时间', 'Local time')}</span>}</div>
       <div className="game-status-notice info"><strong>{t('验证码、确认材料与备份分开管理', 'Codes, confirmation materials and backups are managed separately')}</strong>
         <p>{t('查看验证码不会注册新的手机验证器，不会移除手机验证器，也不会自动确认交易', 'No new mobile authenticator is registered by viewing codes, no mobile authenticator is removed, and no trades are confirmed automatically')}</p>
         <p>{t('完整导入会在本机加密保留验证码密钥、确认密钥、设备标识和已有恢复资料，导入前会明确说明并确认；不会保留原 maFile 中的登录会话令牌或 Cookie', 'Full import retains code and confirmation secrets, device identifiers and existing recovery material encrypted locally, with explicit disclosure and confirmation first; login-session tokens and cookies from the original maFile are not retained')}</p>

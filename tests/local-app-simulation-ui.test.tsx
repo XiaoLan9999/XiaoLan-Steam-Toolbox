@@ -43,23 +43,168 @@ async function fixture(options: { initial?: LocalAppSimulationSnapshot; presence
   const settle = async () => { for (let index = 0; index < 20; index++) await Promise.resolve(); render() }
   const button = (label: string) => { const node = nodes(root).find(node => node.type === 'button' && text(node.props.children) === label); if (!node) throw new Error(`Missing ${label}`); return node.props }
   const click = async (label: string) => { button(label).onClick(); await settle() }
+  const confirmLabel = hooks.language === 'zh' ? '已确认远端未在游玩，启动模拟' : 'Remote play is stopped, start simulation'
+  const startSimulation = async () => {
+    await click(hooks.language === 'zh' ? '启动本机模拟' : 'Start local simulation')
+    await click(confirmLabel)
+  }
   render(); await settle()
-  return { api, props, render, settle, button, click, root: () => root,
+  return { api, props, render, settle, button, click, startSimulation, confirmLabel, root: () => root,
     emit(state: LocalAppSimulationSnapshot) { snapshot = state; for (const listener of listeners) listener(state); render() } }
 }
 
 describe('local AppID simulation UI', () => {
-  it.each(['zh', 'en'] as const)('always explains parallel display attempts and stop ownership in %s without an extra opt-in', async language => {
+  it('cancels without an IPC request and consumes each confirmation only once', async () => {
+    const f = await fixture()
+    await f.click('Start local simulation')
+    expect(text(f.root())).toContain('Remote play may be hidden')
+    expect(f.api.start).not.toHaveBeenCalled()
+    expect(f.api.inspect).not.toHaveBeenCalled()
+    const canceled = f.button(f.confirmLabel).onClick
+    await f.click('Cancel')
+    canceled()
+    expect(f.api.start).not.toHaveBeenCalled()
+    await f.click('Start local simulation')
+    const submit = f.button(f.confirmLabel).onClick
+    submit(); submit()
+    await f.settle()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, externalPlayStopped: true })
+  })
+
+  it('requires a fresh confirmation when switching from an already running AppID', async () => {
+    const f = await fixture({ initial: { ...base, status: 'running', appId: 730 } })
+    await f.click('Start local simulation')
+    expect(f.api.stop).not.toHaveBeenCalled()
+    expect(f.api.start).not.toHaveBeenCalled()
+    await f.click('Cancel')
+    expect(f.api.stop).not.toHaveBeenCalled()
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, externalPlayStopped: true })
+  })
+
+  it.each(['zh', 'en'] as const)('submits local priority once and only for the selected launch in %s', async language => {
+    const f = await fixture({ language })
+    const start = language === 'zh' ? '启动本机模拟' : 'Start local simulation'
+    const local = language === 'zh' ? '本次优先本机' : 'Prefer this PC for this launch'
+    await f.click(start)
+    expect(f.button(language === 'zh' ? '取消' : 'Cancel').autoFocus).toBe(true)
+    expect(f.button(local).autoFocus).not.toBe(true)
+    expect(text(f.root())).toContain(language === 'zh' ? 'Steam 可能中断 ASF' : 'Steam may interrupt play on ASF')
+    const staleLocal = f.button(local).onClick
+    await f.click(language === 'zh' ? '取消' : 'Cancel')
+    await f.click(start)
+    staleLocal()
+    expect(f.api.start).not.toHaveBeenCalled()
+    const preferLocal = f.button(local).onClick
+    const protectRemote = f.button(f.confirmLabel).onClick
+    preferLocal(); preferLocal(); protectRemote(); await f.settle()
+    const context = { accountId: account.id, sessionId: base.sessionId, appId: info.appId }
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ ...context, playSessionPolicy: 'prefer-local' })
+    await f.click(language === 'zh' ? '更新子消息' : 'Update substatus')
+    expect(f.api.start).toHaveBeenNthCalledWith(2, context)
+    await f.click(language === 'zh' ? '停止本机模拟' : 'Stop local simulation')
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenNthCalledWith(3, { ...context, externalPlayStopped: true })
+  })
+
+  it('waits through a disconnect and unlocks editing only after a verified reconnect', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId, appInfo: info, localizedString: 'Cached substatus' }
+    const f = await fixture({ initial: running })
+    const oldUpdate = f.button('Update substatus').onClick
+    const oldInspect = f.button('Read game and substatus templates').onClick
+    f.emit({ ...running, connectionPending: true })
+    expect(text(f.root())).toContain('Waiting for Steam to reconnect')
+    expect(text(f.root())).toContain(`simulation for AppID ${info.appId} is still open`)
+    expect(text(f.root())).not.toContain('The local interface is verified')
+    expect(text(f.root())).not.toContain('Cached substatus')
+    expect(f.button('Update substatus').disabled).toBe(true)
+    expect(f.button('Read game and substatus templates').disabled).toBe(true)
+    expect(f.button('Stop local simulation').disabled).toBe(false)
+    oldUpdate(); oldInspect(); await f.settle()
+    f.emit(running)
+    expect(f.api.start).not.toHaveBeenCalled()
+    expect(f.api.inspect).not.toHaveBeenCalled()
+    expect(f.api.stop).not.toHaveBeenCalled()
+    expect(text(f.root())).not.toContain('Waiting for Steam to reconnect')
+    expect(f.button('Update substatus').disabled).toBe(false)
+    await f.click('Update substatus')
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId })
+  })
+
+  it('invalidates a switch prompt while disconnected and allows manual stop', async () => {
+    const active = { ...base, status: 'running' as const, appId: 730 }
+    const f = await fixture({ initial: active })
+    await f.click('Start local simulation')
+    const preferLocal = f.button('Prefer this PC for this launch').onClick
+    f.emit({ ...active, connectionPending: true })
+    expect(text(f.root())).not.toContain('Prefer this PC for this launch')
+    preferLocal()
+    expect(f.api.start).not.toHaveBeenCalled()
+    await f.click('Stop local simulation')
+    expect(f.api.stop).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId })
+    expect(text(f.root())).not.toContain('Waiting for Steam to reconnect')
+  })
+
+  it('keeps a newly reported disconnect visible when an earlier update reply arrives', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId }
+    const f = await fixture({ initial: running })
+    const delayed = pending<LocalAppSimulationSnapshot>()
+    f.api.start.mockReturnValueOnce(delayed.promise)
+    await f.click('Update substatus')
+    f.emit({ ...running, connectionPending: true })
+    delayed.resolve(running); await f.settle()
+    expect(text(f.root())).toContain('Waiting for Steam to reconnect')
+    expect(f.button('Update substatus').disabled).toBe(true)
+    expect(f.button('Stop local simulation').disabled).toBe(false)
+  })
+
+  it('does not let a previous Stop callback stop a new session', async () => {
+    const running = { ...base, status: 'running' as const, appId: info.appId }
+    const f = await fixture({ initial: running })
+    const oldStop = f.button('Stop local simulation').onClick
+    f.emit({ ...running, sessionId: 'new-session' })
+    oldStop(); await f.settle()
+    expect(f.api.stop).not.toHaveBeenCalled()
+    await f.click('Stop local simulation')
+    expect(f.api.stop).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: 'new-session' })
+  })
+
+  it.each(['account', 'session', 'AppID'] as const)('invalidates an unanswered prompt after a change of %s', async kind => {
+    const f = await fixture()
+    await f.click('Start local simulation')
+    const staleClick = f.button(f.confirmLabel).onClick
+    const staleLocal = f.button('Prefer this PC for this launch').onClick
+    if (kind === 'account') f.props.account = { ...account, id: 'other-account' }
+    else if (kind === 'session') f.emit({ ...base, sessionId: 'other-session' })
+    else f.props.appIdText = '730'
+    f.render(); await f.settle()
+    expect(text(f.root())).not.toContain(f.confirmLabel)
+    staleClick(); staleLocal()
+    expect(f.api.start).not.toHaveBeenCalled()
+  })
+
+  it.each(['LOCAL_APP_PLAYING_ELSEWHERE', 'LOCAL_APP_FOLLOW_ACTIVE', 'LOCAL_APP_PLAY_CONFIRMATION_REQUIRED'])('shows a recovery action and requires a fresh confirmation after %s', async code => {
+    const f = await fixture()
+    f.api.start.mockRejectedValueOnce({ code, message: 'unused raw message' })
+    await f.startSimulation()
+    const alert = nodes(f.root()).find(node => node.props.role === 'alert')
+    expect(text(alert)).toBe(localSimulationError(code, (_zh, en) => en))
+    expect(text(alert)).not.toContain('unused raw message')
+    await f.click('Start local simulation')
+    expect(f.api.start).toHaveBeenCalledOnce()
+  })
+
+  it.each(['zh', 'en'] as const)('always explains parallel display attempts and stop ownership in %s before confirming external play has stopped', async language => {
     const f = await fixture({ language })
     const help = language === 'zh' ? [
-      '可与其他不同 AppID 的游戏并行运行，尝试覆盖 Steam 展示',
+      '可与本机其他不同 AppID 的游戏并行运行，尝试覆盖 Steam 展示',
       '不会结束真实游戏，也不会创建个人 CM 或聊天会话',
       '展示排序与停止后的切回时机由 Steam 决定，不保证立即恢复原展示',
       '停止模拟只关闭工具箱自有的占位进程，不结束 Steam 或其他游戏',
       '若要启动与模拟相同 AppID 的真实游戏，请先停止模拟',
       '修改正在游玩的游戏子状态，请使用“真实游戏状态”编辑或锁定'
     ] : [
-      'Run alongside other games with different AppIDs to attempt to override the Steam display',
+      'Run alongside other local games with different AppIDs to attempt to override the Steam display',
       'Real games are not terminated, and no personal CM or chat session is created',
       'Steam decides display ordering and when to switch back after stopping; the original display may not return immediately',
       'Stopping simulation only closes the toolbox-owned placeholder, never Steam or another game',
@@ -76,13 +221,15 @@ describe('local AppID simulation UI', () => {
     expect(f.button(start).disabled).toBe(false)
     expect(f.api.start).not.toHaveBeenCalled(); expect(f.api.inspect).not.toHaveBeenCalled()
     await f.click(start)
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
+    expect(f.api.start).not.toHaveBeenCalled()
+    await f.click(f.confirmLabel)
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
   })
 
   it.each(['zh', 'en'] as const)('explains only a running target AppID as a game conflict in %s', async language => {
     const f = await fixture({ language })
     f.api.start.mockRejectedValueOnce({ code: 'LOCAL_APP_GAME_ACTIVE', message: 'private SDK payload' })
-    await f.click(language === 'zh' ? '启动本机模拟' : 'Start local simulation')
+    await f.startSimulation()
     const alert = nodes(f.root()).find(node => node.props.role === 'alert')
     const message = text(alert)
     expect(message).toBe(localSimulationError('LOCAL_APP_GAME_ACTIVE', (zh, en) => language === 'zh' ? zh : en))
@@ -98,8 +245,8 @@ describe('local AppID simulation UI', () => {
   it.each(['zh', 'en'] as const)('limits the running-state stop-first reminder to the same AppID in %s', async language => {
     const f = await fixture({ language, initial: { ...base, status: 'running', appId: info.appId, appInfo: info } })
     const reminder = language === 'zh'
-      ? '若要启动与此模拟相同 AppID 的真实游戏，请先停止模拟；其他不同 AppID 的游戏可并行运行'
-      : 'Stop this simulation before starting the real game with the same AppID; other games with different AppIDs can run alongside it'
+      ? '若要启动与此模拟相同 AppID 的真实游戏，请先停止模拟；本机其他不同 AppID 的游戏可并行运行'
+      : 'Stop this simulation before starting the real game with the same AppID; other local games with different AppIDs can run alongside it'
     expect(text(f.root())).toContain(reminder)
     expect(reminder).not.toMatch(/[.。]$/)
     expect(text(f.root())).not.toContain('开始真实游戏前请先停止模拟')
@@ -132,7 +279,7 @@ describe('local AppID simulation UI', () => {
   it('distinguishes a Steam profile update from license ownership or game installation', async () => {
     const f = await fixture({ appIdText: '4000' })
     f.api.start.mockRejectedValueOnce({ code: 'LOCAL_APP_PROFILE_UNSUPPORTED', message: 'private SDK path and credential' })
-    await f.click('Start local simulation')
+    await f.startSimulation()
     expect(text(f.root())).toContain('Update the toolbox; this is not caused by the target game being uninstalled')
     expect(text(f.root())).toContain('downloading or installing the target game is not required')
     expect(text(f.root())).not.toContain('private SDK path')
@@ -140,7 +287,7 @@ describe('local AppID simulation UI', () => {
   it('explains a missing session license without asking users to install the game', async () => {
     const f = await fixture({ appIdText: '4000' })
     f.api.start.mockRejectedValueOnce({ code: 'LOCAL_APP_NOT_LICENSED', message: 'private SDK payload' })
-    await f.click('Start local simulation')
+    await f.startSimulation()
     expect(text(f.root())).toContain('has not confirmed a usable license for this AppID')
     expect(text(f.root())).not.toContain('private SDK payload')
     expect(localSimulationError('LOCAL_APP_NOT_LICENSED', text => text)).toContain('无需先下载或安装目标游戏')
@@ -164,7 +311,7 @@ describe('local AppID simulation UI', () => {
     expect(experimentalInput(f.root(), 'Experimental field name 1').maxLength).toBe(richPresenceContract.presence.keyAsciiLength)
     expect(experimentalInput(f.root(), 'Experimental field value 1').maxLength).toBe(richPresenceContract.presence.valueUtf8Bytes)
     expect(f.button('Start local simulation').disabled).toBe(false)
-    await f.click('Start local simulation')
+    await f.startSimulation()
     expect(f.api.start).toHaveBeenCalledWith(expect.objectContaining({ unverifiedPresence: expect.objectContaining({ steam_display: token }) }))
   })
 
@@ -182,8 +329,8 @@ describe('local AppID simulation UI', () => {
     expect(text(f.root())).toContain('No #Status token is guessed or added')
     expect(f.button('Save local draft').disabled).toBe(true)
     await f.click('Save local draft'); expect(f.props.onSaveDraft).not.toHaveBeenCalled()
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 2507950, unverifiedPresence: { desc: 'Synthetic scene' } })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 2507950, unverifiedPresence: { desc: 'Synthetic scene' } })
     expect(f.api.inspect).not.toHaveBeenCalled(); expect(f.props.onPresenceChange).not.toHaveBeenCalled(); expect(f.props.presence).toBe(presence)
   })
   it('submits a manually specified token and fields, never both experimental and verified presence', async () => {
@@ -192,16 +339,16 @@ describe('local AppID simulation UI', () => {
     experimentalInput(f.root(), 'Experimental steam_display token').onChange({ target: { value: '#Known_Template' } }); f.render()
     const editor = nodes(f.root()).find(node => typeof node.type === 'function' && node.type.name === 'GameStatusTemplateEditor')!
     expect(editor.props.disabled).toBe(true)
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410,
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410,
       unverifiedPresence: { desc: 'Synthetic scene', steam_display: '#Known_Template' } })
   })
   it('supports a token-only attempt without adding a fake desc or status field', async () => {
     const f = await fixture(); experimentalCheckbox(f.root()).onChange({ target: { checked: true } }); f.render()
     expect(f.button('Start local simulation').disabled).toBe(true)
     experimentalInput(f.root(), 'Experimental steam_display token').onChange({ target: { value: '#Known' } }); f.render()
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, unverifiedPresence: { steam_display: '#Known' } })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, unverifiedPresence: { steam_display: '#Known' } })
   })
   it.each([
     ['connect', 'not-public'], ['steam_player_group', 'not-public'], ['private_state', 'not-public'], ['desc', ''],
@@ -228,16 +375,16 @@ describe('local AppID simulation UI', () => {
   })
   it('keeps group size separate and reserves two entries in experimental mode', async () => {
     const f = await fixture({ groupSize: 3 }); await enableExperimental(f)
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize: 3, unverifiedPresence: { desc: 'Synthetic scene' } })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize: 3, unverifiedPresence: { desc: 'Synthetic scene' } })
   })
   it('switches back to the unchanged published draft without an implicit write', async () => {
     const presence = { displayToken: '#Game', values: { desc: 'Original' } }
     const f = await fixture({ presence, initial: { ...base, appInfo: info } }); await enableExperimental(f)
     experimentalCheckbox(f.root()).onChange({ target: { checked: false } }); f.render()
     expect(f.api.start).not.toHaveBeenCalled(); expect(f.props.onPresenceChange).not.toHaveBeenCalled()
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, presence })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, presence })
   })
   it.each(['app', 'account'])('clears experimental opt-in, token and fields on %s changes', async kind => {
     const f = await fixture(); await enableExperimental(f)
@@ -261,7 +408,7 @@ describe('local AppID simulation UI', () => {
   })
   it('can stop a busy experimental submission and ignores its late success', async () => {
     const f = await fixture(); await enableExperimental(f); const delayed = pending<LocalAppSimulationSnapshot>()
-    f.api.start.mockReturnValueOnce(delayed.promise); f.button('Start local simulation').onClick(); await f.settle()
+    f.api.start.mockReturnValueOnce(delayed.promise); await f.startSimulation()
     f.emit({ ...base, status: 'starting', busy: true })
     expect(experimentalCheckbox(f.root()).disabled).toBe(true); expect(f.button('Stop local simulation').disabled).toBe(false)
     await f.click('Stop local simulation')
@@ -278,8 +425,8 @@ describe('local AppID simulation UI', () => {
     const f = await fixture()
     expect(groupCheckbox(f.root()).checked).toBe(false)
     expect(nodes(f.root()).some(node => node.props['aria-label'] === 'Simulated total group size')).toBe(false)
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
     expect(f.props.onGroupSizeChange).not.toHaveBeenCalled()
   })
 
@@ -290,8 +437,8 @@ describe('local AppID simulation UI', () => {
     expect(text(f.root())).toContain('including you'); expect(text(f.root())).toContain('Calculated players excluding you (not friend-client confirmation): 4')
     expect(text(f.root())).toContain('mixed In Game singleton list')
     expect(text(f.root())).not.toContain('Expected other players shown')
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize: 5 })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize: 5 })
     expect(f.props.onPresenceChange).not.toHaveBeenCalled()
   })
 
@@ -308,8 +455,8 @@ describe('local AppID simulation UI', () => {
     const f = await fixture({ initial: { ...base, status, appId: info.appId, appInfo }, presence, groupSize: 3 })
     const label = status === 'running' ? 'Update substatus' : 'Start local simulation'
     expect(f.button(label).disabled).toBe(false)
-    await f.click(label)
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence, groupSize: 3 })
+    if (status === 'running') await f.click(label); else await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ ...(status === 'idle' ? { externalPlayStopped: true } : {}), accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence, groupSize: 3 })
   })
 
   it.each(['idle', 'running'] as const)('blocks an over-capacity published template with group size while %s and recovers when group size is disabled', async status => {
@@ -322,22 +469,22 @@ describe('local AppID simulation UI', () => {
     groupCheckbox(f.root()).onChange({ target: { checked: false } }); f.render()
     expect(f.button(label).disabled).toBe(false)
     expect(text(f.root())).not.toContain("exceeding Steam's 20-entry limit")
-    await f.click(label)
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence })
+    if (status === 'running') await f.click(label); else await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ ...(status === 'idle' ? { externalPlayStopped: true } : {}), accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence })
   })
 
   it('does not reserve group fields for a 19-variable published template when group size is disabled', async () => {
     const { appInfo, presence } = publishedFields(19)
     const f = await fixture({ initial: { ...base, appInfo }, presence })
     expect(f.button('Start local simulation').disabled).toBe(false)
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: info.appId, presence })
   })
 
   it.each([1, 2147483647])('accepts the canonical inclusive group-size boundary %s', async groupSize => {
     const f = await fixture({ groupSize }); expect(f.button('Start local simulation').disabled).toBe(false)
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, groupSize })
   })
 
   it.each(['', '0', '-1', '02', '2.5', '2147483648', 'words'])('blocks start and saving while the group-size draft is invalid: %j', async value => {
@@ -353,7 +500,7 @@ describe('local AppID simulation UI', () => {
     await f.click('Save local draft'); expect(f.props.onSaveDraft).toHaveBeenCalledOnce(); expect(f.props.groupSize).toBe(3)
     groupCheckbox(f.root()).onChange({ target: { checked: false } }); f.render()
     expect(f.props.groupSize).toBeUndefined(); expect(f.props.onGroupSizeChange).toHaveBeenLastCalledWith(undefined)
-    await f.click('Start local simulation'); expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
+    await f.startSimulation(); expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
   })
 
   it('shows a returned group count as local cache data rather than a confirmed friend display', async () => {
@@ -379,8 +526,8 @@ describe('local AppID simulation UI', () => {
   it('reads published information and starts only the selected numeric AppID', async () => {
     const f = await fixture(); await f.click('Read game and substatus templates')
     expect(f.api.inspect).toHaveBeenCalledWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, language: 'english' })
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
     expect(text(f.root())).toContain('friend-client display still needs confirmation')
     expect(f.button('Update substatus').disabled).toBe(false)
   })
@@ -388,8 +535,8 @@ describe('local AppID simulation UI', () => {
   it('allows starting only the game when an unverified old draft would otherwise block it', async () => {
     const f = await fixture({ presence: { displayToken: '#Old', values: { desc: 'Retained draft' } } })
     expect(text(f.root())).toContain('without submitting that substatus')
-    await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
+    await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410 })
     expect(f.props.onPresenceChange).not.toHaveBeenCalled()
   })
 
@@ -402,8 +549,8 @@ describe('local AppID simulation UI', () => {
 
   it('submits a validated template only after it is available', async () => {
     const presence = { displayToken: '#Game', values: { desc: 'Synthetic room' } }
-    const f = await fixture({ presence }); await f.click('Read game and substatus templates'); await f.click('Start local simulation')
-    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ accountId: account.id, sessionId: base.sessionId, appId: 1329410, presence })
+    const f = await fixture({ presence }); await f.click('Read game and substatus templates'); await f.startSimulation()
+    expect(f.api.start).toHaveBeenCalledExactlyOnceWith({ externalPlayStopped: true, accountId: account.id, sessionId: base.sessionId, appId: 1329410, presence })
   })
 
   it('enables Update only after an enum choice produces a valid published token', async () => {
@@ -434,7 +581,7 @@ describe('local AppID simulation UI', () => {
 
   it('can stop an in-flight start and ignores its late result', async () => {
     const f = await fixture(); const delayed = pending<LocalAppSimulationSnapshot>()
-    f.api.start.mockReturnValueOnce(delayed.promise); f.button('Start local simulation').onClick(); await f.settle()
+    f.api.start.mockReturnValueOnce(delayed.promise); await f.startSimulation()
     f.emit({ ...base, status: 'starting', busy: true, appId: 1329410 })
     expect(f.button('Stop local simulation').disabled).toBe(false)
     await f.click('Stop local simulation')
@@ -444,7 +591,7 @@ describe('local AppID simulation UI', () => {
 
   it('does not revive an old session after an invalidation event', async () => {
     const f = await fixture(); const delayed = pending<LocalAppSimulationSnapshot>()
-    f.api.start.mockReturnValueOnce(delayed.promise); f.button('Start local simulation').onClick(); await f.settle()
+    f.api.start.mockReturnValueOnce(delayed.promise); await f.startSimulation()
     f.emit({ ...base, sessionId: 'new-local-session' })
     delayed.resolve({ ...base, status: 'running', appId: 1329410 }); await f.settle()
     expect(text(f.root())).not.toContain('local interface is verified')

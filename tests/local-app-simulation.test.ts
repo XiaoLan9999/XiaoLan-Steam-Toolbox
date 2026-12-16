@@ -6,6 +6,7 @@ import { DomainError } from '../src/shared/domain'
 import type { GameStatusAppInfo, GameStatusPresence } from '../src/shared/game-status'
 import { LocalAppHostBroker, LocalAppSimulationService, type LocalAppSimulationHost, type LocalAppSimulationRead } from '../src/main/local-app-simulation'
 import type { LocalAppSimulationContext } from '../src/main/local-app-simulation-context'
+import type { LocalAppPlayingPresence } from '../src/main/local-app-playing-presence'
 import { readLocalAppMetadata, type AnonymousAppMetadataClient } from '../src/main/local-app-simulation-metadata'
 
 const ACCOUNT = { id: 'local-app-fixture', steamId: '76561198000000001' }
@@ -34,12 +35,107 @@ function fixture() {
   const host = new Host(); let account: typeof ACCOUNT | null = ACCOUNT; let context = structuredClone(CONTEXT)
   const before = vi.fn(async () => {}); const metadata = vi.fn(async (appId: number) => ({ ...INFO, appId }))
   const detector = vi.fn(async () => structuredClone(context))
-  const service = new LocalAppSimulationService({ getActiveAccount: () => account, getWorkerPath: () => 'D:/fixture/local-app-host-x64.exe', host, beforeStart: before, readContext: detector, readMetadata: metadata, pollIntervalMs: 3000 })
+  const presence = vi.fn(async (_id: string, _signal: AbortSignal): Promise<LocalAppPlayingPresence> => ({ inGame: false }))
+  const following = vi.fn(() => false)
+  const service = new LocalAppSimulationService({ readPlayingPresence: presence, hasFollowSession: following, getActiveAccount: () => account, getWorkerPath: () => 'D:/fixture/local-app-host-x64.exe', host, beforeStart: before, readContext: detector, readMetadata: metadata, pollIntervalMs: 3000 })
   cleanups.push(() => { host.gate?.resolve(); return service.shutdown() })
-  return { service, host, before, metadata, detector, action: () => ({ accountId: ACCOUNT.id, sessionId: service.state().sessionId }), setAccount(value: typeof account) { account = value }, setContext(value: Partial<LocalAppSimulationContext>) { context = { ...context, ...value } } }
+  return { service, host, before, metadata, detector, presence, following, action: () => ({ accountId: ACCOUNT.id, sessionId: service.state().sessionId, externalPlayStopped: true }), setAccount(value: typeof account) { account = value }, setContext(value: Partial<LocalAppSimulationContext>) { context = { ...context, ...value } } }
 }
 
 describe('local AppID simulation without personal CM or CEF', () => {
+  it('requires explicit confirmation before probing or launching, including direct IPC callers', async () => {
+    const f = fixture()
+    await expect(f.service.start({ ...f.action(), appId: 730, externalPlayStopped: undefined })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAY_CONFIRMATION_REQUIRED' })
+    expect(f.detector).not.toHaveBeenCalled()
+    expect(f.presence).not.toHaveBeenCalled()
+    expect(f.host.calls).toEqual([])
+  })
+  it.each([null, 550])('preserves an existing simulation when Steam activity (%s) cannot be matched locally', async appId => {
+    const f = fixture()
+    await f.service.start({ ...f.action(), appId: 4000 })
+    f.setContext({ appId: 4000 })
+    f.presence.mockResolvedValue({ inGame: true, appId })
+    f.host.calls.length = 0
+    f.before.mockClear()
+    await expect(f.service.start({ ...f.action(), appId: 730 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAYING_ELSEWHERE' })
+    expect(f.service.state()).toMatchObject({ status: 'running', busy: false, appId: 4000 })
+    expect(f.before).not.toHaveBeenCalled()
+    expect(f.host.calls).toEqual([])
+  })
+  it('blocks remote activity even for the requested AppID on an otherwise idle desktop', async () => {
+    const f = fixture()
+    f.presence.mockResolvedValue({ inGame: true, appId: 730 })
+    await expect(f.service.start({ ...f.action(), appId: 730 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAYING_ELSEWHERE' })
+    expect(f.host.calls).toEqual([])
+    expect(f.before).not.toHaveBeenCalled()
+    expect(f.service.state()).toMatchObject({ status: 'idle', busy: false })
+  })
+  it('starts once with local priority even while ASF is playing, and requires a new choice when switching targets', async () => {
+    const f = fixture()
+    f.presence.mockResolvedValue({ inGame: true, appId: 550 })
+    const input = { ...f.action(), externalPlayStopped: undefined, playSessionPolicy: 'prefer-local' as const, appId: 730 }
+    expect(await f.service.start(input)).toMatchObject({ status: 'running', appId: 730 })
+    expect(await f.service.start(input)).toMatchObject({ status: 'running', appId: 730 })
+    expect(f.presence).not.toHaveBeenCalled()
+    expect(f.host.calls.filter(call => call.op === 'begin')).toHaveLength(1)
+    await expect(f.service.start({ ...f.action(), externalPlayStopped: undefined, appId: 550 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAY_CONFIRMATION_REQUIRED' })
+    await expect(f.service.start({ ...f.action(), playSessionPolicy: 'protect-remote', appId: 550 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAYING_ELSEWHERE' })
+    expect(f.service.state()).toMatchObject({ status: 'running', appId: 730 })
+  })
+  it('enforces local game, identity and follow-session checks even after choosing local priority', async () => {
+    const f = fixture()
+    const input = { ...f.action(), externalPlayStopped: undefined, appId: 730, playSessionPolicy: 'prefer-local' as const }
+    f.setContext({ activeAppIds: [730] })
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_GAME_ACTIVE' })
+    f.following.mockReturnValue(true)
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_FOLLOW_ACTIVE' })
+    f.following.mockReturnValue(false)
+    f.setContext({ steamId: '76561198000000002', activeAppIds: [] })
+    await expect(f.service.start(input)).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_CHANGED' })
+    expect(f.presence).not.toHaveBeenCalled()
+    expect(f.host.calls.filter(call => call.op === 'begin')).toHaveLength(0)
+  })
+  it.each([true, null, 'force', {}])('rejects an invalid IPC play session policy %j', async value => {
+    const f = fixture()
+    await expect(f.service.start({ ...f.action(), appId: 730, playSessionPolicy: value as 'prefer-local' })).rejects.toMatchObject({ code: 'LOCAL_APP_INVALID_INPUT' })
+    expect(f.detector).not.toHaveBeenCalled()
+    expect(f.host.calls).toEqual([])
+  })
+  it('allows the existing local-game workflow when the observed game matches a running local app', async () => {
+    const f = fixture()
+    f.setContext({ activeAppIds: [550] })
+    f.presence.mockResolvedValue({ inGame: true, appId: 550 })
+    expect(await f.service.start({ ...f.action(), appId: 730 })).toMatchObject({ status: 'running' })
+    expect(await f.service.start({ ...f.action(), appId: 730, externalPlayStopped: undefined })).toMatchObject({ status: 'running' })
+    expect(f.presence).toHaveBeenCalledTimes(1)
+  })
+  it('leaves a relay that starts during the presence lookup untouched', async () => {
+    const f = fixture()
+    f.presence.mockImplementation(async () => { f.following.mockReturnValue(true); return { inGame: false } })
+    await expect(f.service.start({ ...f.action(), appId: 730 })).rejects.toMatchObject({ code: 'LOCAL_APP_FOLLOW_ACTIVE' })
+    expect(f.host.calls).toEqual([])
+    expect(f.before).not.toHaveBeenCalled()
+  })
+  it('requires the observed game to still match the desktop immediately before launching', async () => {
+    const f = fixture()
+    f.presence.mockResolvedValue({ inGame: true, appId: 550 })
+    f.detector.mockResolvedValueOnce({ ...CONTEXT, appId: 550 }).mockResolvedValueOnce(CONTEXT)
+    await expect(f.service.start({ ...f.action(), appId: 730 })).rejects.toMatchObject({ code: 'LOCAL_APP_PLAYING_ELSEWHERE' })
+    expect(f.host.calls.some(call => call.op === 'begin')).toBe(false)
+  })
+  it('discards a delayed presence result when the pending start is stopped', async () => {
+    const f = fixture(), response = deferred<LocalAppPlayingPresence>()
+    f.presence.mockReturnValue(response.promise)
+    const pending = f.service.start({ ...f.action(), appId: 730 })
+    await flush()
+    const signal = f.presence.mock.calls[0]![1]
+    await f.service.stop(f.action())
+    expect(signal.aborted).toBe(true)
+    response.resolve({ inGame: false })
+    await expect(pending).rejects.toMatchObject({ code: 'LOCAL_APP_CONTEXT_CHANGED' })
+    expect(f.before).not.toHaveBeenCalled()
+    expect(f.host.calls.some(call => call.op === 'begin')).toBe(false)
+  })
   it('reports hidden client retirement work even after the public snapshot has reset to idle', async () => {
     const f = fixture()
     expect(f.service.hasClientWork()).toBe(false)
@@ -72,10 +168,10 @@ describe('local AppID simulation without personal CM or CEF', () => {
     const f = fixture(); expect(await f.service.inspect({ ...f.action(), appId: 730 })).toEqual(INFO)
     expect(f.host.calls).toEqual([]); expect(f.detector).not.toHaveBeenCalled(); expect(f.service.state()).toMatchObject({ status: 'idle', busy: false, appInfo: INFO })
   })
-  it('waits for mode retirement before local checks and helper creation', async () => {
+  it('checks activity before retiring a mode and never launches while retirement is pending', async () => {
     const f = fixture(); const gate = deferred<void>(); f.before.mockImplementationOnce(() => gate.promise)
     const pending = f.service.start({ ...f.action(), appId: 730 }); await flush()
-    expect(f.detector).not.toHaveBeenCalled(); expect(f.host.calls).toEqual([])
+    expect(f.detector).toHaveBeenCalledTimes(1); expect(f.presence).toHaveBeenCalledTimes(1); expect(f.host.calls).toEqual([])
     gate.resolve(); const state = await pending
     expect(state).toMatchObject({ status: 'running', busy: false, appId: 730, verificationSource: 'local-cache', localizedString: null })
     expect(f.host.calls.some(call => call.op === 'begin')).toBe(true)
@@ -121,6 +217,40 @@ describe('local AppID simulation without personal CM or CEF', () => {
     await f.service.start({ ...input, presence: { displayToken: '#Fixture', values: { status: 'Two' } } })
     expect(f.host.calls.filter(call => call.op === 'apply').at(-1)!.changes).toEqual({ status: 'Two' })
   })
+  it('repairs only missing desired public fields on the next explicit edit after reconnect', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const input = { ...f.action(), appId: 730, unverifiedPresence: { desc: 'Room', status: 'Playing', map: 'Before' } }
+    await f.service.start(input)
+    f.host.calls.length = 0
+    f.detector.mockRejectedValueOnce(new Error('synthetic disconnect'))
+    await vi.advanceTimersByTimeAsync(3000)
+    delete f.host.fields.desc
+    f.host.fields.map = 'Replaced'
+    f.host.fields.other = 'Preserve'
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.service.state().connectionPending).toBeUndefined()
+    expect(f.host.calls).toEqual([])
+    const edit = { ...input, unverifiedPresence: { desc: 'Room', status: 'Playing' } }
+    await f.service.start(edit)
+    await f.service.start(edit)
+    expect(f.host.calls.filter(call => call.op === 'apply').map(call => call.changes)).toEqual([{ desc: 'Room' }])
+    expect(f.host.fields).toEqual({ desc: 'Room', status: 'Playing', map: 'Replaced', other: 'Preserve' })
+  })
+  it('allows the next explicit update to restore a lost display whose token is redacted by Steam', async () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const input = { ...f.action(), appId: 730, unverifiedPresence: { steam_display: '#Fixture' } }
+    await f.service.start(input)
+    f.host.calls.length = 0
+    f.detector.mockRejectedValueOnce(new Error('synthetic disconnect'))
+    await vi.advanceTimersByTimeAsync(6000)
+    delete f.host.fields.steam_display
+    expect(f.host.calls).toEqual([])
+    await f.service.start(input)
+    await f.service.start(input)
+    expect(f.host.calls.filter(call => call.op === 'apply').map(call => call.changes)).toEqual([{ steam_display: '#Fixture' }])
+  })
   it('updates substatus without stopping or changing other games', async () => {
     const f = fixture(); await f.service.inspect({ ...f.action(), appId: 730 })
     const input = { ...f.action(), appId: 730, presence: { displayToken: '#Fixture', values: { status: 'One' } } }
@@ -150,7 +280,7 @@ describe('local AppID simulation without personal CM or CEF', () => {
     f.setContext(context)
     await expect(f.service.start({ ...f.action(), appId: 550 })).rejects.toMatchObject({ code: 'LOCAL_APP_GAME_ACTIVE' })
     expect(f.host.calls.filter(call => call.op === 'begin').map(call => call.appId)).toEqual([730])
-    expect(f.service.state()).toMatchObject({ status: 'error', error: { code: 'LOCAL_APP_GAME_ACTIVE' } })
+    expect(f.service.state()).toMatchObject({ status: 'running', busy: false, appId: 730, error: { code: 'LOCAL_APP_GAME_ACTIVE' } })
   })
   it('refuses arbitrary presence and templates not obtained from official metadata', async () => {
     const f = fixture()
@@ -405,10 +535,10 @@ describe('direct stdio local-AppID broker', () => {
   it('binds the requested simulated AppID through the real broker while another AppID is active', async () => {
     const f = brokerFixture()
     const context = { ...CONTEXT, appId: 550, activeAppIds: [0, 550] }
-    const service = new LocalAppSimulationService({ getActiveAccount: () => ACCOUNT,
+    const service = new LocalAppSimulationService({ readPlayingPresence: async () => ({ inGame: false }), getActiveAccount: () => ACCOUNT,
       getWorkerPath: () => 'D:/fixture/worker.exe', host: f.broker, readContext: async () => structuredClone(context) })
     cleanups.push(() => service.shutdown())
-    const action = { accountId: ACCOUNT.id, sessionId: service.state().sessionId }
+    const action = { accountId: ACCOUNT.id, sessionId: service.state().sessionId, externalPlayStopped: true }
     expect(await service.start({ ...action, appId: 4000 })).toMatchObject({ status: 'running', appId: 4000 })
     const args = f.spawn.mock.calls[0]![1]
     expect(args[args.indexOf('--app-id') + 1]).toBe('4000')

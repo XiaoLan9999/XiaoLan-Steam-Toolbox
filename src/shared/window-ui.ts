@@ -1,4 +1,10 @@
-export interface WindowUiState { maximized: boolean; focused: boolean; language?: 'zh-CN' | 'en' }
+export interface WindowUiState {
+  maximized: boolean
+  focused: boolean
+  language?: 'zh-CN' | 'en'
+  energySavingEnabled?: boolean
+  energySavingActive?: boolean
+}
 export interface WindowUiApi {
   state(): Promise<WindowUiState>
   minimize(): Promise<void>

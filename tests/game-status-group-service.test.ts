@@ -28,9 +28,9 @@ function simulation(catalog: Record<string, string> = { '#Fixture': '%status%' }
   const host = new Host()
   const info: GameStatusAppInfo = { appId: 730, name: 'Fixture game', iconUrl: null, language: 'english', templates: gameStatusTemplatesFromTokens(catalog), templateStatus: 'available' }
   const context: LocalAppSimulationContext = { appId: 0, activeAppIds: [], steamId: SELF.steamId, steamPid: 100, steamStartTicks: '638965000000000001', steamExe: 'D:/Steam/steam.exe', ownerPid: 101, ownerStartTicks: '638965000000000002' }
-  const service = new LocalAppSimulationService({ getActiveAccount: () => SELF, getWorkerPath: () => 'D:/fixture/worker.exe', host, readContext: async () => ({ ...context }), readMetadata: async () => info })
+  const service = new LocalAppSimulationService({ readPlayingPresence: async () => ({ inGame: false }), getActiveAccount: () => SELF, getWorkerPath: () => 'D:/fixture/worker.exe', host, readContext: async () => ({ ...context }), readMetadata: async () => info })
   cleanups.push(() => service.shutdown())
-  return { service, host, action: () => ({ accountId: SELF.id, sessionId: service.state().sessionId }) }
+  return { service, host, action: () => ({ accountId: SELF.id, sessionId: service.state().sessionId, externalPlayStopped: true }) }
 }
 
 class LiveClient extends EventEmitter implements GameStatusSteamClient {

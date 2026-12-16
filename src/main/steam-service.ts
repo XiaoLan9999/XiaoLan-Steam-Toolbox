@@ -270,7 +270,7 @@ export class SteamService {
       session.refreshToken = refreshToken
       recovery = this.createRecoveryScope(session)
       this.loginDiagnostic(session, 'web-cookies', 'started')
-      const cookies = await this.communityWebCookies(session, recovery)
+      const cookies = await this.communityWebCookies(session, recovery, account.steamId)
       if (!this.isCurrentTransition(generation, accountId)) return
       this.loginDiagnostic(session, 'web-cookies', 'success')
       const community = this.createCommunity(accountId, cookies, session)
@@ -338,12 +338,13 @@ export class SteamService {
     }
   }
 
-  async startQrLogin(): Promise<AuthStartResult> {
+  async startQrLogin(expectedSteamId?: string): Promise<AuthStartResult> {
     this.requireOpen()
+    this.validateLoginTarget(expectedSteamId)
     this.prepareManualLogin()
     const loginId = randomUUID()
     const session = this.createLoginSession('qr')
-    this.attachPendingLogin(loginId, session)
+    this.attachPendingLogin(loginId, session, expectedSteamId)
     try {
       const response = await session.startWithQR()
       if (this.pendingLogins.get(loginId) !== session && this.runtime?.loginSession !== session) {
@@ -367,8 +368,9 @@ export class SteamService {
     }
   }
 
-  async startCredentialsLogin(accountName: string, password: string): Promise<AuthStartResult> {
+  async startCredentialsLogin(accountName: string, password: string, expectedSteamId?: string): Promise<AuthStartResult> {
     this.requireOpen()
+    this.validateLoginTarget(expectedSteamId)
     const normalizedName = accountName.trim()
     if (!normalizedName || !password) {
       throw new DomainError('MISSING_CREDENTIALS', '请输入 Steam 登录名和密码')
@@ -376,7 +378,7 @@ export class SteamService {
     this.prepareManualLogin()
     const loginId = randomUUID()
     const session = this.createLoginSession('credentials')
-    this.attachPendingLogin(loginId, session)
+    this.attachPendingLogin(loginId, session, expectedSteamId)
     try {
       const response = await session.startWithCredentials({
         accountName: normalizedName,
@@ -769,15 +771,12 @@ export class SteamService {
     return new SessionRecoveryScope(owner.signal, timeoutMs, () => this.now())
   }
 
-  private async communityWebCookies(session: LoginSession, recovery?: SessionRecoveryScope): Promise<string[]> {
-    const scope = recovery ?? this.createRecoveryScope(session)
-    try {
-      return await scope.run(() => getCommunityWebCookies(session.steamID.getSteamID64(), session.refreshToken, {
-        fetchImpl: this.sessionFetch(session),
-        signal: scope.signal,
-        onDiagnostic: event => this.loginDiagnostic(session, 'request', event.outcome, event)
-      }))
-    } finally { if (!recovery) scope.finish() }
+  private communityWebCookies(session: LoginSession, recovery: SessionRecoveryScope, expectedSteamId: string): Promise<string[]> {
+    return recovery.run(() => getCommunityWebCookies(expectedSteamId, session.refreshToken, {
+      fetchImpl: this.sessionFetch(session),
+      signal: recovery.signal,
+      onDiagnostic: event => this.loginDiagnostic(session, 'request', event.outcome, event)
+    }))
   }
 
   private async verifyCandidateSession(session: LoginSession, community: SteamCommunityClient, recovery: SessionRecoveryScope): Promise<void> {
@@ -807,10 +806,16 @@ export class SteamService {
     this.keepAliveTimer.unref?.()
   }
 
-  private attachPendingLogin(loginId: string, session: LoginSession): void {
+  private validateLoginTarget(expectedSteamId?: string): void {
+    if (expectedSteamId !== undefined && (typeof expectedSteamId !== 'string' || !/^\d{17}$/.test(expectedSteamId))) {
+      throw new DomainError('INVALID_LOGIN_TARGET', '请选择有效的 Steam 账号')
+    }
+  }
+
+  private attachPendingLogin(loginId: string, session: LoginSession, expectedSteamId?: string): void {
     this.pendingLogins.set(loginId, session)
     session.on('authenticated', () => {
-      void this.finishPendingLogin(loginId, session)
+      void this.finishPendingLogin(loginId, session, expectedSteamId)
     })
     session.on('remoteInteraction', () => {
       if (this.pendingLogins.get(loginId) !== session) return
@@ -825,7 +830,7 @@ export class SteamService {
     })
   }
 
-  private async finishPendingLogin(loginId: string, session: LoginSession): Promise<void> {
+  private async finishPendingLogin(loginId: string, session: LoginSession, expectedSteamId?: string): Promise<void> {
     if (!this.pendingLogins.has(loginId) || this.completingLogins.has(loginId)) return
     this.completingLogins.add(loginId)
     const generation = this.generation
@@ -833,11 +838,14 @@ export class SteamService {
     let recovery: SessionRecoveryScope | undefined
     try {
       this.loginDiagnostic(session, 'authenticated', 'success')
-      this.emit({ type: 'authCompleting', loginId })
       const accountId = session.steamID.getSteamID64()
+      if (expectedSteamId !== undefined && expectedSteamId !== accountId) {
+        throw new DomainError('LOGIN_ACCOUNT_MISMATCH', 'Steam 确认的是另一个账号，请核对所选 SteamID 后重新授权')
+      }
+      this.emit({ type: 'authCompleting', loginId })
       recovery = this.createRecoveryScope(session)
       this.loginDiagnostic(session, 'web-cookies', 'started')
-      const cookies = await this.communityWebCookies(session, recovery)
+      const cookies = await this.communityWebCookies(session, recovery, accountId)
       if (!current()) return
       this.loginDiagnostic(session, 'web-cookies', 'success')
       const community = this.createCommunity(accountId, cookies, session)
@@ -954,7 +962,7 @@ export class SteamService {
       try {
         recovery = this.createRecoveryScope(runtime.loginSession)
         // WebBrowser tokens must use finalizelogin; refreshAccessToken is not supported for this platform.
-        const cookies = await this.communityWebCookies(runtime.loginSession, recovery)
+        const cookies = await this.communityWebCookies(runtime.loginSession, recovery, runtime.accountId)
         if (!this.isCurrentRuntime(runtime)) throw new DomainError('SESSION_CHANGED', 'Steam 账号或会话已变更')
         const candidate = this.createCommunity(runtime.accountId, cookies, runtime.loginSession)
         await this.verifyCandidateSession(runtime.loginSession, candidate, recovery)

@@ -117,6 +117,21 @@ afterEach(() => {
 })
 
 describe('SteamService web-session lifecycle', () => {
+  it('preserves the active session and stored authorization when a targeted credentials attempt confirms the wrong account', async () => {
+    const { service, store, events } = await createService()
+    const original = store.getRefreshToken(accountA)
+    const exchanges = mocks.webCookies.mock.calls.length
+    const login = await service.startCredentialsLogin('fixture', 'fixture-only', accountB)
+    const attempt = mocks.sessions.at(-1)!
+    attempt.refreshToken = 'another-synthetic-token'
+    attempt.emit('authenticated')
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: 'authFailed', loginId: login.loginId })))
+    expect(mocks.webCookies).toHaveBeenCalledTimes(exchanges)
+    expect(store.getRefreshToken(accountA)).toBe(original)
+    expect(store.getActiveAccountId()).toBe(accountA)
+    expect(service.isAuthenticated(accountA)).toBe(true)
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
   it('passes the optional durable evidence callback through without changing the original POST API', async () => {
     const { service, store } = await createService()
     store.replaceFriends(accountA, [friend(accountA, friendA, 'Synthetic friend')])
