@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
 import { win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { launchSteamAccountChooser, launchSteamCachedAccount } from '../src/main/steam-cached-accounts-runtime'
+import { launchSteamAccountChooser, launchSteamCachedAccount, requestSteamClientExit } from '../src/main/steam-cached-accounts-runtime'
 
 // No native child is ever created, even when this suite runs on Windows.
 vi.mock('node:child_process', async importOriginal => ({
@@ -23,6 +23,14 @@ function fakeChild(success = true) {
 afterEach(() => { launch.mockReset() })
 
 describe.skipIf(process.platform !== 'win32')('Steam launch intent', () => {
+  it('asks Steam itself to shut down, without running a shell or passing an account', async () => {
+    const request = fakeChild()
+    await requestSteamClientExit(executable)
+    expect(launch).toHaveBeenCalledExactlyOnceWith(executable, ['-shutdown'], {
+      cwd: win32.dirname(executable), shell: false, detached: true, stdio: 'ignore', windowsHide: true
+    })
+    expect(request.unref).toHaveBeenCalledOnce()
+  })
   it('requests the visible chooser without an account argument and keeps cached switches silent', async () => {
     const chooser = fakeChild(), cached = fakeChild()
     await launchSteamAccountChooser(executable)

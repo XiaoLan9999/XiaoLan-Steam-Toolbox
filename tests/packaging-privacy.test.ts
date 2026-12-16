@@ -18,7 +18,7 @@ interface BuilderConfig {
 }
 
 const config = load(readFileSync(resolve(root, 'electron-builder.yml'), 'utf8')) as BuilderConfig
-const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { build?: unknown; main: string }
+const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { build?: unknown; main: string; scripts: Record<string, string> }
 
 function selected(path: string, patterns: string[]): boolean {
   const positive = patterns.filter(pattern => !pattern.startsWith('!'))
@@ -85,17 +85,21 @@ describe('packaging privacy boundary', () => {
     'toolbox-cloud-session.bin',
     'toolbox-cloud-session.bin.fixture.tmp',
     'steam-account-switch.recovery.json',
+    'loginusers.vdf',
+    'config.vdf',
     '.env'
   ])('does not select private diagnostics or runtime data %s', path => {
     expect(selected(path, config.files)).toBe(false)
   })
 
-  it('copies only the reviewed logo and six production workers, never whole resource directories', () => {
+  it('does not build or package the retired Steam switch host even if an old output exists', () => {
+    expect(Object.values(manifest.scripts).join('\n')).not.toContain('steam-switch-host')
+    expect(selected('resources/steam-switch/steam-switch-host-x64.exe', config.files)).toBe(false)
+    expect(JSON.stringify(config.extraResources)).not.toContain('steam-switch')
+  })
+
+  it('copies only the reviewed logo and five production workers, never whole resource directories', () => {
     expect(config.extraResources).toEqual([{
-      from: 'resources/steam-switch',
-      to: 'steam-switch',
-      filter: ['steam-switch-host-x64.exe']
-    }, {
       from: 'resources/persona-lock',
       to: 'persona-lock',
       filter: ['persona-lock-host-x64.exe']
@@ -127,9 +131,6 @@ describe('packaging privacy boundary', () => {
     const persona = config.extraResources.find(resource => resource.to === 'persona-lock')!.filter!
     expect(selected('persona-lock-host-x64.exe', persona)).toBe(true)
     for (const file of ['persona-lock-host-test.exe', 'persona-native-rtti-static.json', 'state.sqlite3', 'Cookies', '.env']) expect(selected(file, persona)).toBe(false)
-    const switcher = config.extraResources.find(resource => resource.to === 'steam-switch')!.filter!
-    expect(selected('steam-switch-host-x64.exe', switcher)).toBe(true)
-    for (const file of ['steam-switch-host-test.exe', 'host-fixture.tmp.exe', 'steam-account-switch.recovery.json', 'loginusers.vdf', 'config.vdf', '.env']) expect(selected(file, switcher)).toBe(false)
     expect((config.win as { icon: string }).icon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).installerIcon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).uninstallerIcon).toBe('build/icon.ico')

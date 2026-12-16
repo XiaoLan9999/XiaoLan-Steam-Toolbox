@@ -461,8 +461,7 @@ app.whenReady().then(async () => {
       requireAuthenticatorVisible(); return choice.response === 1 && choice.checkboxChecked
     }
   })
-  const switchRuntime = createSteamCachedSwitchRuntime(join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'),
-    'steam-switch', 'steam-switch-host-x64.exe'))
+  const switchRuntime = createSteamCachedSwitchRuntime()
   cachedAccounts = new SteamCachedAccountsService({ getSteamPath: switchRuntime.getSteamPath, runtime: switchRuntime, cipher: createSecretCipher(),
     recoveryPath: join(app.getPath('userData'), 'steam-account-switch.recovery.json'), readAutoLogin: switchRuntime.readAutoLogin,
     writeAutoLogin: switchRuntime.writeAutoLogin, launch: launchSteamCachedAccount, launchChooser: launchSteamAccountChooser,
