@@ -60,6 +60,9 @@ import { SteamScreenshotService } from './steam-screenshots'
 import { ScreenshotNameService } from './steam-screenshot-names'
 import { ScreenshotController } from './screenshot-controller'
 import { ScreenshotBrowserImageAdapter } from './screenshot-image-adapter'
+import { detectScreenshotUser } from './screenshot-current-account'
+import { ScreenshotLibrary } from './screenshot-library'
+import { assertStorageExportPath } from './storage-export-path'
 import { discoverScreenshotSteamPaths, isSteamClientRunning } from './steam-screenshot-runtime'
 import { ScreenshotImport, screenshotImportBlocksChannel } from './screenshot-import'
 import { createScreenshotSteamRuntime } from './steam-screenshot-lifecycle-runtime'
@@ -86,7 +89,7 @@ import type { WindowUiState } from '../shared/window-ui'
 import { SteamAuthenticatorEnrollmentService } from './steam-authenticator-enrollment'
 import { SteamAuthenticatorMobileAdapter } from './steam-authenticator-mobile'
 import type { SteamAuthenticatorEnrollmentAction, SteamAuthenticatorEnrollmentApi } from '../shared/steam-authenticator-enrollment'
-import type { ScreenshotPrepareInput } from '../shared/steam-screenshots'
+import type { ScreenshotLibraryQuery, ScreenshotLibrarySelection, ScreenshotPrepareInput } from '../shared/steam-screenshots'
 import { prepareWindowsUpdate } from './update-installer'
 import { confirmUpdateStartup } from './update-startup'
 import { UPDATE_REPOSITORY, type UpdatePreferences, type UpdatePackageKind } from '../shared/update-types'
@@ -128,6 +131,8 @@ let screenshotPresenceOperations = 0
 let screenshotService: SteamScreenshotService
 let screenshotController: ScreenshotController
 let screenshotImageAdapter: ScreenshotBrowserImageAdapter
+let screenshotLibraryAdapter: ScreenshotBrowserImageAdapter
+let screenshotLibrary: ScreenshotLibrary
 let screenshotImport: ScreenshotImport
 let screenshotApiHost: ScreenshotApiHost | undefined
 const accountTransition = new AccountTransition()
@@ -470,6 +475,12 @@ app.whenReady().then(async () => {
   screenshotImageAdapter = new ScreenshotBrowserImageAdapter()
   screenshotService = new SteamScreenshotService({ imageAdapter: screenshotImageAdapter,
     findSteamPaths: discoverScreenshotSteamPaths, isSteamRunning: isSteamClientRunning })
+  screenshotLibraryAdapter = new ScreenshotBrowserImageAdapter()
+  screenshotLibrary = new ScreenshotLibrary({
+    catalog: () => screenshotService.getCatalog(),
+    openPath: path => shell.openPath(path),
+    imageAdapter: screenshotLibraryAdapter
+  })
   screenshotApiHost = new ScreenshotApiHost({ resolveCompatibility: resolveSteamCompatibility, isCompatibilityRevoked: isSteamCompatibilityRevoked, workerPath: () => app.isPackaged
     ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
     : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe') })
@@ -563,6 +574,8 @@ app.on('will-quit', () => {
   void localAppSimulation?.shutdown().catch(() => {})
   void statusCopy?.shutdown().catch(() => {})
   screenshotController?.dispose()
+  screenshotLibrary?.invalidate()
+  screenshotLibraryAdapter?.dispose()
   screenshotImageAdapter?.dispose()
   diagnostics?.shutdown()
   store?.close()
@@ -718,7 +731,7 @@ function createWindow(): void {
       publishEnergy()
     },
     onForeground: publishEnergy,
-    compact: () => { screenshotImageAdapter?.releaseIdleWorker() }
+    compact: () => { screenshotImageAdapter?.releaseIdleWorker(); screenshotLibraryAdapter?.releaseIdleWorker() }
   })
   windowEnergySaver = energySaver
   const browser = new ArtworkBrowser({
@@ -743,6 +756,8 @@ function createWindow(): void {
     artworkUploads?.invalidate()
     backgroundMedia?.invalidate()
     browser.shutdown()
+    screenshotLibrary?.invalidate()
+    screenshotLibraryAdapter?.closeWorker()
     screenshotImageAdapter?.closeWorker()
   })
 
@@ -1022,8 +1037,10 @@ function registerIpcHandlers(): void {
     if (choice.response === 1) clipboard.writeText(material.revocationCode)
     return { viewed: true }
   })
-  handle('authenticator:import', async () => {
+  handle('authenticator:import', async (mode?: 'recover') => {
     requireAuthenticatorVisible()
+    if (mode !== undefined && mode !== 'recover') throw new DomainError('AUTHENTICATOR_IMPORT_OPTIONS_INVALID', 'AUTHENTICATOR_IMPORT_OPTIONS_INVALID')
+    const recover = mode === 'recover'
     const window = mainWindow!
     const selected = await dialog.showOpenDialog(window, { title: store.getLanguage() === 'en' ? 'Import an exported SDA authenticator' : '导入已导出的 SDA 手机令牌',
       properties: ['openFile'], filters: [{ name: 'SDA maFile', extensions: ['maFile', 'mafile'] }] })
@@ -1036,10 +1053,30 @@ function registerIpcHandlers(): void {
       buttons: store.getLanguage() === 'en' ? ['Cancel', 'Import encrypted copy'] : ['取消', '导入加密副本'], defaultId: 0, cancelId: 0, noLink: true })
     if (consent.response !== 1) return null
     requireAuthenticatorVisible()
-    const preview = await authenticator!.prepareImport(selected.filePaths[0], { retainSdaBackup: true })
+    const preview = await authenticator!.prepareImport(selected.filePaths[0], { retainSdaBackup: true, recover, offerCodesOnly: true })
     try {
       requireAuthenticatorVisible()
-      if (preview.replacesId) {
+      let codesOnlyConsent = false
+      if (preview.requiresCodesOnlyConsent) {
+        const en = store.getLanguage() === 'en'
+        const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Import codes only?' : '只导入验证码？',
+          message: preview.name,
+          detail: en ? 'Some optional backup fields are invalid. Only the account and code key will be saved. Confirmation secrets, device details and recovery codes will not be saved. Replacing an existing entry also removes those details from the toolbox copy. Keep the original file.'
+            : '部分备份字段格式不兼容。仅保存账号与验证码密钥，不保存交易确认密钥、设备信息或急救码。如果替换已有记录，工具箱中该记录的这些资料也会移除。请保留原始文件。',
+          buttons: en ? ['Cancel', 'Continue with codes only'] : ['取消', '仅导入验证码'], defaultId: 0, cancelId: 0, noLink: true })
+        if (choice.response !== 1) return null
+        requireAuthenticatorVisible()
+        codesOnlyConsent = true
+      }
+      if (recover) {
+        const en = store.getLanguage() === 'en'
+        const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Confirm the account in your backup' : '请核对备份中的账号',
+          message: `${preview.name}\nSteamID: ${preview.steamId}`,
+          detail: en ? 'The original vault is unreadable, so its accounts cannot be compared. Confirm this backup is yours. The toolbox will use a separate encrypted vault with this account. The original vault and Steam Guard are unchanged.'
+            : '原库不可读，无法比对原账号。请确认备份属于你。工具箱将改用只含此账号的独立加密恢复库，原库和 Steam 手机令牌保持不变。',
+          buttons: en ? ['Cancel', 'Create separate recovery vault'] : ['取消', '创建独立恢复库'], defaultId: 0, cancelId: 0, noLink: true })
+        if (choice.response !== 1) return null
+      } else if (preview.replacesId) {
         const en = store.getLanguage() === 'en'
         const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Replace this saved authenticator?' : '替换已保存的令牌？',
           message: preview.name, detail: en ? 'Only this toolbox copy is replaced; the source file and Steam mobile authenticator remain unchanged'
@@ -1048,7 +1085,7 @@ function registerIpcHandlers(): void {
         if (choice.response !== 1) return null
       }
       requireAuthenticatorVisible()
-      const state = await authenticator!.confirmImport({ id: preview.id, replace: Boolean(preview.replacesId) })
+      const state = await authenticator!.confirmImport({ id: preview.id, replace: Boolean(preview.replacesId), recover, codesOnlyConsent })
       requireAuthenticatorVisible(); return state
     } finally { authenticator!.cancelImport(preview.id) }
   })
@@ -1074,6 +1111,28 @@ function registerIpcHandlers(): void {
   })
   handle('authenticator:syncTime', async () => { requireAuthenticatorVisible(); const state = await authenticator!.syncTime(); requireAuthenticatorVisible(); return state })
   handle('screenshots:catalog', () => screenshotController.getCatalog())
+  handle('screenshots:currentUser', async (refreshedAt: string) => {
+    const catalog = screenshotService.getCatalog()
+    if (!refreshedAt || refreshedAt !== catalog.refreshedAt || accountTransition.active) return null
+    const id = await detectScreenshotUser(catalog)
+    const latest = screenshotService.getCatalog()
+    return !cachedAccounts?.hasWork() && !accountTransition.active && latest.refreshedAt === refreshedAt &&
+      latest.steamPath === catalog.steamPath ? id : null
+  })
+  handle('screenshots:library', (input: ScreenshotLibraryQuery) => screenshotLibrary.list(input))
+  handle('screenshots:libraryPreview', (input: ScreenshotLibrarySelection) => screenshotLibrary.previewSelection(input))
+  handle('screenshots:libraryFolder', (input: ScreenshotLibraryQuery) => screenshotLibrary.openFolder(input))
+  handle('screenshots:libraryQueue', async (input: ScreenshotLibrarySelection) => {
+    const owner = mainWindow
+    const paths = await screenshotLibrary.resolveSelection(input)
+    if (!owner || owner !== mainWindow || owner.isDestroyed() || shuttingDown || screenshotImportInProgress ||
+        cachedAccounts?.hasWork() || dataImportInProgress || installInProgress) {
+      throw new DomainError('SCREENSHOT_BUSY', '截图工具正忙，请稍后重试')
+    }
+    await screenshotService.addImages(paths)
+    if (!owner.isDestroyed()) owner.webContents.send('app:event', { type: 'screenshotsChanged', scope: 'images' })
+    return screenshotService.getImages()
+  })
   handle('screenshots:refresh', () => screenshotController.refresh())
   handle('screenshots:images', () => screenshotService.getImages())
   handle('screenshots:chooseSteam', async () => {
@@ -1409,11 +1468,8 @@ function registerIpcHandlers(): void {
     })
     if (selected.canceled || !selected.filePath) return null
     const destination = resolve(selected.filePath)
-    const liveDatabase = resolve(app.getPath('userData'), 'steam-friend-commenter.sqlite3')
-    if ([liveDatabase, `${liveDatabase}-wal`, `${liveDatabase}-shm`]
-      .some(path => path.toLowerCase() === destination.toLowerCase())) {
-      throw new DomainError('INVALID_EXPORT_PATH', '请选择数据目录之外的位置，不能覆盖当前数据库')
-    }
+    const profile = app.getPath('userData')
+    await assertStorageExportPath(destination, profile)
     if (exportInProgress) throw new DomainError('EXPORT_BUSY', '数据导出正在进行中')
     exportInProgress = true
     const temporaryPath = `${destination}.${randomUUID()}.tmp`
@@ -1421,7 +1477,9 @@ function registerIpcHandlers(): void {
     try {
       // Sanitize locally before putting any backup in a potentially cloud-synced destination.
       await store.exportDatabase(stagingPath)
+      await assertStorageExportPath(destination, profile)
       await copyFile(stagingPath, temporaryPath)
+      await assertStorageExportPath(destination, profile)
       await rename(temporaryPath, destination)
       return { path: destination }
     } finally {

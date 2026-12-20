@@ -5,6 +5,26 @@ post images to Steam Cloud, impersonate the Steam client, or change a screenshot
 visibility. After preparation, open Steam and the game's screenshot manager,
 and use Steam's own upload and privacy controls.
 
+## Account selection and local galleries
+
+Opening or refocusing the tool on Windows checks the active Steam client in
+the current session against the selected installation and its userdata list.
+This is a selection hint only. The import checks still run independently.
+The fallback is the most recently used account or a single known user. A
+manual choice or draft stays pinned when focus returns.
+
+Click a local account to browse its existing files under
+`userdata/<id>/760/remote/<game>/screenshots`. The gallery groups by game
+and sorts by file modification time. Only the current page has selectable
+IDs. Reopening a library or switching pages clears the selection. A page
+holds eight images. A scan stops at 2,000 remote entries or 20,000 entries
+in screenshot folders and reports a partial listing when truncated.
+
+Viewing another account does not sign into it. The folder button opens the
+local directory. Adding pictures from one game to the queue preserves the
+import target. Check that target before importing. To publish with the
+original account, switch back to it and use Steam's screenshot manager.
+
 ## Reference and implementation boundary
 
 The requested reference is [SteaScree](https://github.com/awthwathje/SteaScree),

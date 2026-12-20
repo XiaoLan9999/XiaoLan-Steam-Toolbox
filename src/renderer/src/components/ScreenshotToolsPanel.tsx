@@ -2,10 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotImportMode, ScreenshotImportPhase, ScreenshotPrepareInput, ScreenshotPrepareResult
 } from '../../../shared/steam-screenshots'
+import { safeScreenshotPreview } from '../../../shared/steam-screenshots'
 import { useI18n, type Translate } from '../i18n'
 import { UiError, unwrap } from '../ui'
 import type { RunAction } from './types'
+import { ScreenshotLibraryPanel } from './ScreenshotLibraryPanel'
 import './screenshot-tools.css'
+
+export { safeScreenshotPreview }
 
 export function validScreenshotAppId(value: string): boolean {
   return /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 4_294_967_295
@@ -120,9 +124,6 @@ function imageSize(bytes: number): string {
   return bytes < 1_048_576 ? `${Math.max(1, Math.round(bytes / 1024))} KiB` : `${(bytes / 1_048_576).toFixed(1)} MiB`
 }
 
-export function safeScreenshotPreview(value: string): string | undefined {
-  return /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : undefined
-}
 
 export function ScreenshotImageQueue({ images, busy, onAdd, onRemove, onClear }: {
   images: ScreenshotImage[]; busy: boolean; onAdd: () => void; onRemove: (id: string) => void; onClear: () => void
@@ -214,7 +215,9 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
   const { t, language } = useI18n()
   const [catalog, setCatalog] = useState<ScreenshotCatalog | null>(null)
   const [images, setImages] = useState<ScreenshotImage[]>([])
-  const [userId, setUserId] = useState('')
+  const [target, setTarget] = useState<{ id: string; manual: boolean } | null>(null)
+  const [libraryUserId, setLibraryUserId] = useState<string | null>(null)
+  const [detected, setDetected] = useState<{ path: string; revision: string; id: string | null } | null>(null)
   const [appId, setAppId] = useState('')
   const [query, setQuery] = useState('')
   const [manualAppId, setManualAppId] = useState('')
@@ -233,6 +236,15 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
   const mounted = useRef(false)
   const inFlight = useRef(false)
   const generation = useRef(0)
+  const root = useRef<string | null>(null)
+  const path = catalog?.steamPath
+  const revision = catalog?.refreshedAt
+  const hasUsers = Boolean(catalog?.users.length)
+  const checkingUser = Boolean(path && revision && hasUsers && (detected?.path !== path || detected?.revision !== revision))
+  const activeUserId = !checkingUser && detected && catalog?.users.some(item => item.id === detected.id) ? detected.id : null
+  const liveCatalog = catalog && activeUserId && !catalog.steamRunning ? { ...catalog, steamRunning: true } : catalog
+  const fallback = catalog?.users.find(item => item.mostRecent) ?? (catalog?.users.length === 1 ? catalog.users[0] : undefined)
+  const userId = target?.id ?? (checkingUser ? '' : activeUserId ?? fallback?.id ?? '')
   const games = useMemo(() => {
     const known = catalog?.games ?? []
     return manualGame && !known.some(game => game.appId === manualGame.appId) ? [manualGame, ...known] : known
@@ -245,13 +257,48 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
   const captionValid = caption.length <= 500 && !/[\u0000-\u001f\u007f]/.test(caption)
   const pendingImages = useMemo(() => pendingScreenshotImages(images), [images])
   const requiresResize = pendingImages.some(image => image.resizeRequired)
-  const ready = screenshotPreparationReady({ catalog, userId, appId, images, quality, resize, busy, caption, mode })
+  const wrongLiveUser = mode === 'current-account' && Boolean(activeUserId && userId && activeUserId !== userId)
+  const ready = !wrongLiveUser && screenshotPreparationReady({ catalog: liveCatalog, userId, appId, images, quality, resize, busy, caption, mode })
   const refreshedAt = catalog?.refreshedAt && Number.isFinite(Date.parse(catalog.refreshedAt)) ? new Intl.DateTimeFormat(language === 'en' ? 'en-US' : 'zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(catalog.refreshedAt)) : null
 
   const acceptCatalog = (next: ScreenshotCatalog): void => {
+    const moved = root.current !== next.steamPath
+    root.current = next.steamPath
+    if (moved) {
+      setTarget(null)
+      setLibraryUserId(null)
+      setConfirming(false)
+      setDetected(null)
+    } else {
+      setTarget(previous => previous?.id && !next.users.some(item => item.id === previous.id)
+        ? { id: '', manual: true } : previous)
+      setLibraryUserId(previous => next.users.some(item => item.id === previous) ? previous : null)
+    }
     setCatalog(next)
-    setUserId(current => next.users.some(item => item.id === current) ? current : (next.users.find(item => item.mostRecent) ?? next.users[0])?.id ?? '')
   }
+
+  useEffect(() => {
+    if (!visible) { setLibraryUserId(null); return }
+    if (!path || !revision || !hasUsers) return
+    let request = 0
+    const identify = async (): Promise<void> => {
+      const serial = ++request
+      let id: string | null = null
+      try { id = unwrap(await window.steamCommenter.currentScreenshotUser(revision)) }
+      catch { /* A switching or offline client may not provide an active identity. */ }
+      if (serial === request && root.current === path) setDetected({ path, revision, id })
+    }
+    void identify()
+    window.addEventListener('focus', identify)
+    return () => { request++; window.removeEventListener('focus', identify) }
+  }, [visible, path, revision, hasUsers])
+
+  // A focus change or background name lookup must never redirect work in progress.
+  const pinTarget = Boolean(libraryUserId || images.length || confirming || busy || result)
+  useEffect(() => {
+    if (pinTarget && userId && !target) setTarget({ id: userId, manual: false })
+    else if (!pinTarget && target && !target.manual) setTarget(null)
+  }, [pinTarget, userId, target])
 
   useEffect(() => {
     mounted.current = true
@@ -322,6 +369,16 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
   const chooseDirectory = (): void => { void perform(t('正在选择 Steam 目录', 'Choosing the Steam directory'), async () => unwrap(await window.steamCommenter.chooseScreenshotSteamDirectory()), next => { if (next) { acceptCatalog(next); setAppId(''); setManualGame(null); setResult(null) } }) }
   const updateQueue = (load: () => Promise<ScreenshotImage[]>): void => { void perform(t('正在更新图片队列', 'Updating the image queue'), load, next => { setImages(current => mergeScreenshotImages(current, next)); setResult(null) }) }
   const chooseImages = (): void => updateQueue(async () => unwrap(await window.steamCommenter.chooseScreenshotImages()))
+  const acceptLibraryImages = (next: ScreenshotImage[], id: string): void => {
+    setImages(current => mergeScreenshotImages(current, next))
+    setAppId(id)
+    setManualGame({ appId: id, name: `App ${id}`, nameSource: 'fallback', installed: false, userIds: [] })
+    setQuery('')
+    setManualAppId('')
+    setErrorCode(null)
+    setResult(null)
+    setLibraryUserId(null)
+  }
   const useManualGame = (): void => {
     const id = manualAppId.trim()
     if (!validScreenshotAppId(id)) return
@@ -339,8 +396,24 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
 
   return <div className="screenshot-tools" hidden={!visible}>
 
-    <section className="screenshot-directory screenshot-card" aria-label={t('Steam 本地目录', 'Local Steam directory')}><div className="screenshot-directory-main"><span className={`screenshot-status-dot${catalog?.steamRunning ? ' running' : ''}`} /><div><h2>{t('Steam 本地资料', 'Local Steam metadata')}</h2><code>{catalog?.steamPath || t('正在自动发现 Steam 目录…', 'Discovering the Steam directory…')}</code><p>{loading ? t('正在读取启动时刷新的用户和游戏资料…', 'Loading user and game metadata refreshed at startup…') : refreshedAt ? t(`最近刷新 ${refreshedAt} · 每次启动自动刷新一次`, `Updated ${refreshedAt} · Automatically refreshed once at startup`) : t('尚无可用资料，请选择目录或手动刷新', 'No metadata yet. Choose a directory or refresh manually')}</p></div></div><div className="screenshot-actions"><button className="ghost" disabled={busy || loading} onClick={chooseDirectory}>{t('更换目录', 'Locate Steam')}</button><button disabled={busy || loading} onClick={refresh}>{t('刷新用户 / 游戏 / 状态', 'Refresh users / games / status')}</button></div></section>
+    <section className="screenshot-directory screenshot-card" aria-label={t('Steam 本地目录', 'Local Steam directory')}><div className="screenshot-directory-main"><span className={`screenshot-status-dot${liveCatalog?.steamRunning ? ' running' : ''}`} /><div><h2>{t('Steam 本地资料', 'Local Steam metadata')}</h2><code>{catalog?.steamPath || t('正在自动发现 Steam 目录…', 'Discovering the Steam directory…')}</code><p>{loading ? t('正在读取启动时刷新的用户和游戏资料…', 'Loading user and game metadata refreshed at startup…') : refreshedAt ? t(`最近刷新 ${refreshedAt} · 每次启动自动刷新一次`, `Updated ${refreshedAt} · Automatically refreshed once at startup`) : t('尚无可用资料，请选择目录或手动刷新', 'No metadata yet. Choose a directory or refresh manually')}</p></div></div><div className="screenshot-actions"><button className="ghost" disabled={busy || loading} onClick={chooseDirectory}>{t('更换目录', 'Locate Steam')}</button><button disabled={busy || loading} onClick={refresh}>{t('刷新用户 / 游戏 / 状态', 'Refresh users / games / status')}</button></div></section>
 
+    {catalog && hasUsers && <section className="screenshot-card screenshot-libraries" aria-labelledby="shot-libraries-title">
+      <h2 id="shot-libraries-title">{t('本机截图库', 'Local screenshots')}</h2>
+      <div>
+        {catalog.users.map(item => <button type="button" key={item.id} data-library-user={item.id}
+          disabled={busy || confirming} aria-haspopup="dialog" onClick={() => setLibraryUserId(item.id)}
+          title={t(`打开 ${item.displayName} 的截图库`, `Open ${item.displayName}’s screenshot library`)}>
+          <strong>{item.displayName}</strong>
+          <small>ID {item.id}</small>
+          {item.id === activeUserId && <span>{t('当前登录', 'Signed in')}</span>}
+        </button>)}
+      </div>
+    </section>}
+    {visible && catalog && libraryUserId && <ScreenshotLibraryPanel
+      catalog={{ ...catalog, activeUserId }} initialUserId={libraryUserId} targetUserId={userId}
+      queueAppId={pendingImages.length ? appId : null} onClose={() => setLibraryUserId(null)} onQueued={acceptLibraryImages}
+    />}
     {errorCode && <p className="screenshot-alert" role="alert">{screenshotErrorMessage(errorCode, t)}</p>}
     {busy && <ScreenshotImportProgress phase={importPhase} />}
     {(catalog?.refreshing || Boolean(catalog?.nameLookupPending)) && <p className="screenshot-metadata-progress" role="status">{catalog?.nameLookupPending ? t(`正在补全用户和游戏名称 · 剩余 ${catalog.nameLookupPending} 项`, `Looking up user and game names · ${catalog.nameLookupPending} remaining`) : t('正在刷新本地用户与游戏资料…', 'Refreshing local user and game metadata…')}<span>{t('可继续选择图片，无需等待', 'You can continue selecting images')}</span></p>}
@@ -349,9 +422,13 @@ export function ScreenshotToolsPanel({ visible, runAction }: ScreenshotToolsProp
 
     <ScreenshotModeChoice value={mode} disabled={busy} onChange={next => { setMode(next); setResult(null); setErrorCode(null) }} />
     {mode === 'current-account' && caption.trim() !== '' && <p className="screenshot-alert" role="alert">{screenshotErrorMessage('SCREENSHOT_MODE_ONE_CAPTION_UNSUPPORTED', t)}</p>}
-    {mode === 'current-account' && catalog && !catalog.steamRunning && <p className="screenshot-alert" role="status">{screenshotErrorMessage('SCREENSHOT_MODE_ONE_REQUIRES_STEAM', t)}</p>}
+    {mode === 'current-account' && liveCatalog && !liveCatalog.steamRunning && !checkingUser && <p className="screenshot-alert" role="status">{screenshotErrorMessage('SCREENSHOT_MODE_ONE_REQUIRES_STEAM', t)}</p>}
+    {wrongLiveUser && <p className="screenshot-alert" role="status">
+      {t(`当前 Steam 账号为 ID ${activeUserId}。免重启导入请选当前账号，导入其他账号请选模式二`,
+        `Steam is signed in as ID ${activeUserId}. Choose that user for live import or use Mode 2 for another account`)}
+    </p>}
 
-    <div className="screenshot-workspace"><div className="screenshot-main-column"><section className="screenshot-card screenshot-targets"><div className="screenshot-user-select"><h2>{t('选择本地用户', 'Choose a local user')}</h2><p>{t('名字与 ID 同时显示，避免选错 userdata。与工具箱当前登录账号相互独立；免重启导入须与本机 Steam 当前账号一致', 'Names and IDs are shown together to avoid the wrong userdata. This is independent of the account signed into the toolbox; no-restart import must match the current local Steam account')}</p><label htmlFor="screenshot-user">{t('目标 Steam 用户', 'Target Steam user')}</label><select id="screenshot-user" value={userId} disabled={busy || !catalog?.users.length} onChange={event => { setUserId(event.target.value); setResult(null) }}><option value="">{t('请选择本地用户', 'Select a local user')}</option>{catalog?.users.map(item => <option key={item.id} value={item.id}>{item.displayName} · ID {item.id}{item.mostRecent ? t(' · 最近使用', ' · Most recent') : ''}</option>)}</select>{user && <span className="screenshot-meta">SteamID64: {user.steamId}</span>}</div>
+    <div className="screenshot-workspace"><div className="screenshot-main-column"><section className="screenshot-card screenshot-targets"><div className="screenshot-user-select"><h2>{t('选择本地用户', 'Choose a local user')}</h2><p>{t('名字与 ID 同时显示，避免选错 userdata。与工具箱当前登录账号相互独立；免重启导入须与本机 Steam 当前账号一致', 'Names and IDs are shown together to avoid the wrong userdata. This is independent of the account signed into the toolbox; no-restart import must match the current local Steam account')}</p><label htmlFor="screenshot-user">{t('目标 Steam 用户', 'Target Steam user')}</label><select id="screenshot-user" value={userId} disabled={busy || !catalog?.users.length} onChange={event => { setTarget({ id: event.target.value, manual: true }); setResult(null) }}><option value="">{checkingUser ? t('正在识别当前账号…', 'Detecting active account…') : t('请选择本地用户', 'Select a local user')}</option>{catalog?.users.map(item => <option key={item.id} value={item.id}>{item.displayName} · ID {item.id}{item.id === activeUserId ? t(' · 当前登录', ' · Signed in') : item.mostRecent ? t(' · 最近使用', ' · Most recent') : ''}</option>)}</select>{user && <span className="screenshot-meta">SteamID64: {user.steamId}</span>}</div>
       <div className="screenshot-game-select"><h2>{t('选择游戏', 'Choose a game')}</h2><p>{t('自动读取游戏库与本地记录。找不到的游戏可直接填写 AppID', 'Read your libraries and local history automatically. Use an App ID if the game is missing')}</p><label htmlFor="screenshot-game-search">{t('搜索游戏名称或 AppID', 'Search by game name or App ID')}</label><input id="screenshot-game-search" type="search" value={query} placeholder={t('例如：Counter-Strike 或 730', 'For example: Counter-Strike or 730')} disabled={busy} onChange={event => setQuery(event.target.value)} /><div className="screenshot-game-list" role="group" aria-label={t('可选择的游戏', 'Available games')}>{filteredGames.length ? filteredGames.map(item => <button key={item.appId} className={`screenshot-game-option${appId === item.appId ? ' selected' : ''}`} aria-pressed={appId === item.appId} disabled={busy} onClick={() => { setAppId(item.appId); setResult(null) }}><strong>{item.name}</strong><span>AppID {item.appId}{item.installed ? t(' · 已安装', ' · Installed') : item.nameSource === 'fallback' ? t(' · 名称待补全', ' · Name unavailable') : ''}</span></button>) : <p>{query ? t('没有匹配的游戏，可在下方填写 AppID', 'No matching game. Enter its App ID below') : t('尚未发现游戏，可填写 AppID 继续', 'No games discovered. Enter an App ID to continue')}</p>}</div><div className="screenshot-manual-game"><label htmlFor="screenshot-manual-app">{t('手动填写 AppID', 'Enter an App ID manually')}</label><div><input id="screenshot-manual-app" inputMode="numeric" placeholder="AppID" value={manualAppId} disabled={busy} onChange={event => setManualAppId(event.target.value)} /><button disabled={busy || !validScreenshotAppId(manualAppId.trim())} onClick={useManualGame}>{t('查名并使用', 'Look up & use')}</button></div><small>{t('名称查询不可用时仍可使用有效 AppID，不会把未识别的游戏当成其它游戏', 'A valid App ID still works if name lookup is unavailable; an unknown game is never substituted with another one')}</small></div></div></section>
       <ScreenshotImageQueue images={images} busy={busy} onAdd={chooseImages} onClear={() => updateQueue(async () => unwrap(await window.steamCommenter.clearScreenshotImages()))} onRemove={id => updateQueue(async () => unwrap(await window.steamCommenter.clearScreenshotImages([id])))} />
     </div><aside className="screenshot-card screenshot-output"><h2>{t('准备上传', 'Prepare for upload')}</h2>

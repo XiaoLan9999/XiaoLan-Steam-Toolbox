@@ -166,7 +166,7 @@ function auditFile(file, mode) {
       /(?:^|\/)toolbox-cloud-session\.bin(?:\..*\.tmp)?$/i.test(file) ||
       /\.(?:log|bak|dmp|exe|dll|asar|zip|7z|tar|gz|pfx|p12|pem|key|tsbuildinfo)$/i.test(file) ||
       /(?:^|\/)(?:cookies?|credentials?|secrets?|tokens?)\.json$/i.test(file) ||
-      /(?:^|\/)maFiles(?:\/|$)|\.mafile$|\.rescue\.json$|(?:^|\/)\.authenticator-.*\.tmp$|(?:^|\/)(?:steam-authenticators\.vault|steam-account-switch\.recovery|steam-authenticator-setup\.pending|steam-authenticator-confirmations\.safety)\.json$/i.test(file)) {
+      /(?:^|\/)maFiles(?:\/|$)|\.mafile$|\.rescue\.json$|(?:^|\/)\.authenticator-.*\.tmp$|(?:^|\/)(?:steam-authenticators(?:\.recovered)?\.vault|steam-account-switch\.recovery|steam-authenticator-setup\.pending|steam-authenticator-confirmations\.safety)\.json$/i.test(file)) {
     report(file, 0, 'runtime data, archive, build output, or secret file')
     return
   }

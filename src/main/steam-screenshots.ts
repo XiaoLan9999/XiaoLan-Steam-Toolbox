@@ -44,12 +44,12 @@ interface QueuedImage {
 
 const execFileAsync = promisify(execFile)
 const STEAM_ID_BASE = 76_561_197_960_265_728n
-const MAX_IMAGE_BYTES = 32 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 const MAX_INPUT_PIXELS = 64_000_000
 const MAX_QUEUE = 100
 const MAX_METADATA_BYTES = 16 * 1024 * 1024
-const isId = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d{0,9})$/.test(value) && BigInt(value) <= 4_294_967_295n
-const isGameId = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n
+export const isId = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d{0,9})$/.test(value) && BigInt(value) <= 4_294_967_295n
+export const isGameId = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) && BigInt(value) <= 18_446_744_073_709_551_615n
 function fail(code: string, message: string): never { throw new DomainError(`SCREENSHOT_${code}`, message) }
 const digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
 const cleanName = (value?: string): string | undefined => value?.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) || undefined
@@ -77,7 +77,7 @@ export async function findDefaultSteamPaths(): Promise<string[]> {
   return [...new Set(candidates.map(value => path.resolve(value)))].slice(0, 8)
 }
 
-async function regularFile(file: string, maxBytes = MAX_METADATA_BYTES): Promise<Buffer> {
+export async function regularFile(file: string, maxBytes = MAX_METADATA_BYTES): Promise<Buffer> {
   const stat = await fs.lstat(file)
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) fail('UNSAFE_FILE', '文件类型或大小不受支持')
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
@@ -100,7 +100,7 @@ async function optionalFile(file: string, maxBytes = MAX_METADATA_BYTES): Promis
   try { return await regularFile(file, maxBytes) } catch (error) { if (errorCode(error) === 'ENOENT') return null; throw error }
 }
 
-async function safeRoot(root: string): Promise<string> {
+export async function safeRoot(root: string): Promise<string> {
   if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) fail('INVALID_PATH', '请选择有效的 Steam 安装目录')
   const absolute = path.resolve(root)
   const stat = await fs.lstat(absolute)
@@ -110,7 +110,7 @@ async function safeRoot(root: string): Promise<string> {
   return absolute
 }
 
-async function safeDirectory(root: string, segments: string[], create: boolean): Promise<string> {
+export async function safeDirectory(root: string, segments: string[], create: boolean): Promise<string> {
   let current = root
   for (const segment of segments) {
     if (!segment || segment === '.' || segment === '..' || /[\\/\0]/.test(segment)) fail('INVALID_PATH', '目录格式不正确')
@@ -154,7 +154,7 @@ function namesFromLoginUsers(nodes: VdfNode[] | null): Map<string, Partial<Scree
   return result
 }
 
-function headerDimensions(data: Buffer): { width: number; height: number } | null {
+export function headerDimensions(data: Buffer): { width: number; height: number } | null {
   if (data.length >= 24 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && data.toString('ascii', 12, 16) === 'IHDR') {
     return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
   }
@@ -187,7 +187,7 @@ function headerDimensions(data: Buffer): { width: number; height: number } | nul
   return null
 }
 
-function validateGeometry(width: number, height: number): void {
+export function validateGeometry(width: number, height: number): void {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width > 32_000 || height > 32_000 || width * height > MAX_INPUT_PIXELS) fail('IMAGE_TOO_LARGE', '图片尺寸过大，请先缩小图片')
 }
 

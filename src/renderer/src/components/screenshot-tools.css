@@ -9,6 +9,13 @@
   margin: 0 auto;
 }
 .screenshot-tools[hidden] { display: none; }
+.screenshot-libraries { display: flex; align-items: center; gap: 16px; padding: 12px 18px; margin-bottom: 18px; }
+.screenshot-libraries h2 { flex: none; }
+.screenshot-libraries > div { display: flex; gap: 8px; overflow-x: auto; padding: 4px; min-width: 0; }
+.screenshot-tools .screenshot-libraries button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; align-items: center; min-width: max-content; text-align: start; padding: 7px 12px; }
+.screenshot-libraries strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18ch; }
+.screenshot-libraries small { grid-column: 1; font-variant-numeric: tabular-nums; }
+.screenshot-libraries span { grid-area: 1 / 2 / 3 / 3; color: var(--shot-sky); font-size: 12px; }
 .screenshot-tools h2, .screenshot-tools h3, .screenshot-tools p { margin: 0; }
 .screenshot-tools h2, .screenshot-tools h3 { font-size: 17px; font-weight: 650; }
 .screenshot-tools p, .screenshot-tools small { color: var(--shot-muted); line-height: 1.65; }
@@ -144,6 +151,8 @@
   .screenshot-card-heading { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 900px) {
+  .screenshot-libraries { display: block; padding: 14px; }
+  .screenshot-libraries > div { margin: 6px -4px 0; }
   .screenshot-mode-choice { grid-template-columns: 1fr; }
   .screenshot-tools { padding: 20px 16px; }
   .screenshot-workspace { grid-template-columns: 1fr; }

@@ -69,6 +69,20 @@ user or computer may not decrypt this vault: keep the original maFiles privately
 and re-import them on the new machine. Normal database exports/imports and
 diagnostic reports do not include the vault or secrets.
 
+The code view can still show usable entries if an optional backup field is
+unreadable or another entry lacks a usable key. A partially readable vault
+is read-only to avoid dropping data on the next write. Conflicting account
+identities still prevent the vault from being used.
+
+If Windows cannot decrypt the original vault or it contains no usable
+entries, choose **Restore .maFile to a separate vault** with your own backup.
+Check the displayed name and SteamID before confirming. The toolbox cannot
+compare a backup against an unreadable account list. It leaves the original
+file intact and creates a separate encrypted
+`steam-authenticators.recovered.vault.json` in the same data directory.
+Further imports use this recovery vault. Keep the original file and backups
+private. If no backup works, use Steam's official account recovery process.
+
 Codes follow Steam Guard's HMAC-SHA1, 30-second counter and five-character
 alphabet. Opening the page, importing or refreshing does not send secrets to
 Steam. Only the explicit Sync Steam time action makes an anonymous fixed-endpoint

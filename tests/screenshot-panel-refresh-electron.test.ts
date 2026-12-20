@@ -69,6 +69,63 @@ window.exercise = async () => {
   await act(async () => lateCatalog.resolve(ok(catalog)));
   check(listener === undefined, 'Unmount must unsubscribe');
   check(catalogReads === 7 && imageReads === 6, 'Unmount must discard pending follow-up reads');
+
+  const picker = createRoot(document.getElementById('root'));
+  const mount = visible => picker.render(<I18nProvider language="en"><ScreenshotToolsPanel visible={visible} runAction={async (_, fn) => fn()} /></I18nProvider>);
+  const users = ['11', '22', '33'].map((id, i) => ({ id, steamId: String(76561197960265728n + BigInt(id)), displayName: 'Player ' + id, mostRecent: i === 0, nameSource: 'loginusers' }));
+  const local = { ...catalog, steamRunning: false, users, refreshedAt: '2026-07-30T00:00:00Z' };
+  const first = deferred(), delayed = deferred();
+  let detect = () => first.promise, galleryInput, queued, probes = 0;
+  const select = () => document.querySelector('#screenshot-user');
+  const focus = () => window.dispatchEvent(new Event('focus'));
+  window.steamCommenter = {
+    ...window.steamCommenter,
+    getScreenshotImages: async () => ok([]),
+    getScreenshotCatalog: async () => ok({ ...local }),
+    currentScreenshotUser: async revision => { probes++; check(revision === local.refreshedAt, 'Wrong revision'); return detect(); },
+    listScreenshotLibrary: async input => {
+      galleryInput = input;
+      return ok({ page: 0, total: 1, truncated: false, games: [{appId:'730',count:1}],
+        items: [{ id: 'opaque', appId:'730', name:'other.jpg', takenAt:local.refreshedAt, previewUrl:null }] });
+    },
+    queueLibraryScreenshots: async input => { queued = input; return ok([image('other.jpg')]); }
+  };
+  await act(async () => mount(true));
+  check(!select().value && probes === 1, 'Do not default to the first user while detecting Steam');
+  await act(async () => first.resolve(ok('22')));
+  check(select().value === '22' && select().selectedOptions[0].textContent.includes('Signed in'), 'Live account must beat MostRecent');
+  await act(async () => emit('catalog'));
+  check(probes === 1 && select().value === '22', 'Name enrichment must not start more Steam processes');
+  detect = () => delayed.promise;
+  await act(async () => focus());
+  detect = async () => ok('33');
+  await act(async () => focus());
+  await act(async () => delayed.resolve(ok('11')));
+  check(select().value === '33', 'A late focus response must not undo a newer one');
+  detect = async () => ok(null);
+  await act(async () => focus());
+  check(select().value === '11' && !select().selectedOptions[0].textContent.includes('Signed in'), 'Unknown client uses MostRecent without an active badge');
+  detect = async () => ok('22');
+  await act(async () => mount(false));
+  await act(async () => focus());
+  check(probes === 4, 'Do not probe Steam while hidden');
+  await act(async () => mount(true));
+  check(select().value === '22', 'Re-entering must refresh the active user');
+  await act(async () => document.querySelector('[data-library-user="11"]').click());
+  check(galleryInput.userId === '11' && document.querySelector('dialog[open]') && select().value === '22', 'One click must open another library without retargeting');
+  await act(async () => document.querySelector('dialog article input').click());
+  await act(async () => document.querySelector('dialog footer button.primary').click());
+  check(queued.userId === '11' && queued.ids[0] === 'opaque' && select().value === '22', 'Wrong source or destination');
+  check(!document.querySelector('dialog') && document.body.textContent.includes('other.jpg') && document.body.textContent.includes('AppID 730'), 'Queue must set the game and return to the tool');
+  check(!document.querySelector('.screenshot-prepare').disabled, 'A fresh active account must beat stale startup status');
+  detect = async () => ok('33');
+  await act(async () => focus());
+  check(select().value === '22', 'Do not retarget a draft on client change');
+  check(document.querySelector('.screenshot-prepare').disabled && document.body.textContent.includes('Steam is signed in as ID 33'), 'Flag a mismatched draft before live import');
+  await act(async () => { select().value = '11'; select().dispatchEvent(new Event('change', {bubbles:true})); });
+  await act(async () => { local.refreshedAt = '2026-07-30T01:00:00Z'; emit('catalog'); });
+  check(select().value === '11', 'Manual selection must survive refresh');
+  await act(async () => picker.unmount());
   return { catalogReads, imageReads };
 };
 `, resolveDir: resolve('.'), loader: 'tsx' }, outfile: join(directory, 'renderer.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',

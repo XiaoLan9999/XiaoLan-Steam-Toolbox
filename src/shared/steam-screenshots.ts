@@ -25,6 +25,7 @@ export interface ScreenshotGame {
 }
 
 export interface ScreenshotCatalog {
+  activeUserId?: string | null
   steamPath: string | null
   refreshedAt: string
   steamRunning: boolean
@@ -33,6 +34,37 @@ export interface ScreenshotCatalog {
   warnings: ScreenshotWarning[]
   refreshing?: boolean
   nameLookupPending?: number
+}
+
+export const SCREENSHOT_LIBRARY_PAGE_SIZE = 8
+
+export interface ScreenshotLibraryQuery {
+  userId: string
+  refreshedAt: string
+  appId?: string
+  page?: number
+}
+
+export interface ScreenshotLibraryItem {
+  id: string
+  appId: string
+  name: string
+  takenAt: string
+  previewUrl: string | null
+}
+
+export interface ScreenshotLibraryPage {
+  items: ScreenshotLibraryItem[]
+  games: Array<{ appId: string; count: number }>
+  page: number
+  total: number
+  truncated: boolean
+}
+
+export interface ScreenshotLibrarySelection {
+  userId: string
+  refreshedAt: string
+  ids: string[]
 }
 
 export interface ScreenshotImage {
@@ -86,3 +118,7 @@ export interface ScreenshotPrepareResult {
 
 export const SCREENSHOT_MAX_SIDE = 16_000
 export const SCREENSHOT_MAX_PIXELS = 26_210_175
+
+export function safeScreenshotPreview(value: string): string | undefined {
+  return /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value) ? value : undefined
+}

@@ -161,13 +161,145 @@ describe('encrypted authenticator vault, with disposable files only', () => {
     await expect(f.service.prepareImport(await f.mafile())).rejects.toMatchObject({ code: 'AUTHENTICATOR_STORAGE_UNAVAILABLE' })
     await expect(readFile(f.vaultPath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
-  it('preserves a corrupt or undecryptable vault instead of overwriting it', async () => {
+  it('distinguishes a denied decryption from invalid JSON and never overwrites either original', async () => {
     const f = await fixture(); await f.import()
-    const changed = '{"schema":1,"ciphertext":"YWJj"}'
+    const original = await readFile(f.vaultPath)
+    const denied = new SteamAuthenticatorService({ ...f.options, cipher: { ...f.cipher, decrypt: () => { throw new Error('private diagnostic') } } })
+    await expect(denied.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED', message: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' })
+    await expect(denied.prepareImport(await f.mafile())).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' })
+    expect(await readFile(f.vaultPath)).toEqual(original)
+    const changed = '{"schema":1,"ciphertext":'
     await writeFile(f.vaultPath, changed)
     await expect(f.service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_INVALID' })
     await expect(f.service.prepareImport(await f.mafile())).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_INVALID' })
     expect(await readFile(f.vaultPath, 'utf8')).toBe(changed)
+  })
+  it('preserves ciphertext that fails integrity verification', async () => {
+    const f = await fixture(); await f.import()
+    const changed = '{"schema":1,"ciphertext":"YWJj"}'
+    await writeFile(f.vaultPath, changed)
+    await expect(f.service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' })
+    await expect(f.service.prepareImport(await f.mafile())).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' })
+    expect(await readFile(f.vaultPath, 'utf8')).toBe(changed)
+  })
+  it.each([null, {}, { revocationCode: '', serialNumber: null }])('loads empty optional backup placeholders without disabling codes or edits (%j)', async backup => {
+    const f = await fixture()
+    const id = (await f.import()).entries[0]!.id
+    await writeSyntheticVault(f, [{ id, name: 'fixture', steamId, sharedSecret: secret, backup }])
+    const state = await f.service.state()
+    expect(state.entries[0]?.code).toBe(generateSteamGuardCode(secret, 0))
+    expect(state.readOnly).toBeUndefined()
+    expect((await f.service.remove(id)).entries).toEqual([])
+  })
+  it('isolates invalid backup fields, retains independent capabilities and protects the original from edits', async () => {
+    const f = await fixture(), id = (await f.import()).entries[0]!.id
+    const backup = { identitySecret, deviceId: sdaBackup.device_id, fullyEnrolled: true, serialNumber: 'invalid value', revocationCode: 'bad' }
+    const original = await writeSyntheticVault(f, [{ id, name: 'fixture', steamId, sharedSecret: secret, backup }])
+    const state = await f.service.state()
+    expect(state.readOnly).toEqual({ skippedEntries: 0, limitedBackups: 1 })
+    expect(state.entries[0]?.code).toBe(generateSteamGuardCode(secret, 0))
+    expect(state.entries[0]?.capabilities).toEqual({ hasConfirmations: true, fullBackup: false })
+    await expect(f.service.recoveryMaterial(id)).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_NOT_AVAILABLE' })
+    await expect(f.service.prepareImport(await f.mafile())).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_READ_ONLY' })
+    await expect(f.service.remove(id)).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_READ_ONLY' })
+    expect(await readFile(f.vaultPath, 'utf8')).toBe(original)
+  })
+  it('never uses invalid confirmation material, skips broken code keys only when other entries are usable, and keeps identity checks', async () => {
+    const f = await fixture(), id = (await f.import()).entries[0]!.id
+    const valid = { id, name: 'fixture', steamId, sharedSecret: secret, backup: { identitySecret: 'bad', deviceId: sdaBackup.device_id, fullyEnrolled: true } }
+    const bad = { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'broken', steamId: null, sharedSecret: 'bad' }
+    const original = await writeSyntheticVault(f, [bad, valid])
+    const state = await f.service.state()
+    expect(state.entries.map(entry => entry.id)).toEqual([id])
+    expect(state.entries[0]?.capabilities.hasConfirmations).toBe(false)
+    expect(state.readOnly).toEqual({ skippedEntries: 1, limitedBackups: 1 })
+    await expect(f.service.confirmationMaterial(id)).rejects.toMatchObject({ code: 'AUTHENTICATOR_CONFIRMATIONS_UNAVAILABLE' })
+    await expect(f.service.remove(id)).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_READ_ONLY' })
+    expect(await readFile(f.vaultPath, 'utf8')).toBe(original)
+    await writeSyntheticVault(f, [bad])
+    await expect(f.service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_NO_USABLE_ENTRIES' })
+    await writeSyntheticVault(f, [{ ...bad, steamId }, valid])
+    await expect(f.service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_INVALID' })
+  })
+  it('requires explicit, identity-bound recovery and only creates an independent encrypted vault after confirmation', async () => {
+    const f = await fixture(), fresh = await fixture()
+    await f.import()
+    const original = await readFile(f.vaultPath)
+    const options = { ...f.options, cipher: fresh.cipher }
+    const service = new SteamAuthenticatorService(options)
+    const recovery = join(dirname(f.vaultPath), 'authenticator.recovered.vault.json')
+    const backup = await f.mafile({ ...sdaBackup, account_name: 'backup_only', shared_secret: otherSecret })
+    const restore = { retainSdaBackup: true, recover: true }
+    await expect(service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' })
+    await expect(f.service.prepareImport(backup, restore)).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_CHANGED' })
+    await expect(service.prepareImport(await f.mafile({ Session: null }), restore)).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_ID_REQUIRED' })
+    await expect(service.prepareImport(await f.mafile({ SteamID: '76561198000000002' }), restore)).rejects.toMatchObject({ code: 'AUTHENTICATOR_IDENTITY_INVALID' })
+    await expect(service.prepareImport(await f.mafile({ shared_secret: 'bad' }), restore)).rejects.toMatchObject({ code: 'AUTHENTICATOR_SECRET_INVALID' })
+    const mismatch = await service.prepareImport(backup, restore)
+    await expect(service.confirmImport({ id: mismatch.id, replace: false })).rejects.toMatchObject({ code: 'AUTHENTICATOR_IMPORT_EXPIRED' })
+    const cancel = await service.prepareImport(backup, restore)
+    service.cancelImport(cancel.id)
+    await expect(service.confirmImport({ id: cancel.id, replace: false, recover: true })).rejects.toMatchObject({ code: 'AUTHENTICATOR_IMPORT_EXPIRED' })
+    await expect(readFile(recovery)).rejects.toMatchObject({ code: 'ENOENT' })
+    const preview = await service.prepareImport(backup, restore)
+    expect(preview).toMatchObject({ name: 'backup_only', steamId, replacesId: null })
+    const state = await service.confirmImport({ id: preview.id, replace: false, recover: true })
+    expect(state.usingRecoveryVault).toBe(true)
+    expect(state.entries).toHaveLength(1)
+    expect(state.entries[0]).toMatchObject({ name: 'backup_only', steamId, code: generateSteamGuardCode(otherSecret, 0), capabilities: { fullBackup: true } })
+    expect(await readFile(f.vaultPath)).toEqual(original)
+    const restored = await readFile(recovery, 'utf8')
+    expect(restored.includes(otherSecret)).toBe(false)
+    expect(restored.includes('backup_only')).toBe(false)
+    const reopened = new SteamAuthenticatorService(options)
+    expect(await reopened.state()).toEqual(state)
+    await expect(reopened.prepareImport(backup, restore)).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_EXISTS' })
+    expect(await readFile(recovery, 'utf8')).toBe(restored)
+    const next = await reopened.prepareImport(await f.mafile({ account_name: 'another', Session: { SteamID: '76561198000000002' } }))
+    expect((await reopened.confirmImport({ id: next.id, replace: false })).entries).toHaveLength(2)
+    expect((await new SteamAuthenticatorService(options).state()).usingRecoveryVault).toBe(true)
+    expect(await readFile(f.vaultPath)).toEqual(original)
+    await writeFile(recovery, 'damaged')
+    await expect(reopened.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_VAULT_INVALID' })
+    await expect(reopened.prepareImport(backup)).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_VAULT_INVALID' })
+    expect(await readFile(recovery, 'utf8')).toBe('damaged')
+    expect(await readFile(f.vaultPath)).toEqual(original)
+  })
+  it('requires separate codes-only consent on malformed optional backup fields without relaxing core validation', async () => {
+    const f = await fixture(); await f.import()
+    const options = { recover: true, retainSdaBackup: true, offerCodesOnly: true }
+    const backup = await f.mafile({ ...sdaBackup, serial_number: 'unsupported metadata' })
+    await writeFile(f.vaultPath, 'damaged')
+    for (const [patch, code] of [[{ shared_secret: 'bad' }, 'SECRET_INVALID'], [{ SteamID: '76561198000000002' }, 'IDENTITY_INVALID']] as const) {
+      const file = await f.mafile({ serial_number: 'unsupported metadata', ...patch })
+      await expect(f.service.prepareImport(file, options)).rejects.toMatchObject({ code: 'AUTHENTICATOR_' + code })
+    }
+    const first = await f.service.prepareImport(backup, options)
+    expect(first.requiresCodesOnlyConsent).toBe(true)
+    await expect(f.service.confirmImport({ id: first.id, replace: false, recover: true })).rejects.toMatchObject({ code: 'AUTHENTICATOR_BACKUP_INVALID' })
+    const second = await f.service.prepareImport(backup, options)
+    const state = await f.service.confirmImport({ id: second.id, replace: false, recover: true, codesOnlyConsent: true })
+    expect(state.entries[0]?.capabilities).toEqual({ hasConfirmations: false, fullBackup: false })
+    expect(state.entries[0]?.code).toBe(generateSteamGuardCode(secret, 0))
+    expect(await readFile(f.vaultPath, 'utf8')).toBe('damaged')
+  })
+  it('refuses a changed original, an existing recovery file and a copied regular vault at the recovery path', async () => {
+    const f = await fixture()
+    await f.import()
+    const validFile = await readFile(f.vaultPath)
+    const recovery = join(dirname(f.vaultPath), 'authenticator.recovered.vault.json')
+    const backup = await f.mafile()
+    await writeFile(f.vaultPath, 'broken-original')
+    const first = await f.service.prepareImport(backup, { recover: true })
+    await writeFile(f.vaultPath, 'changed-original')
+    await expect(f.service.confirmImport({ id: first.id, replace: false, recover: true })).rejects.toMatchObject({ code: 'AUTHENTICATOR_VAULT_CHANGED' })
+    await expect(readFile(recovery)).rejects.toMatchObject({ code: 'ENOENT' })
+    const second = await f.service.prepareImport(backup, { recover: true })
+    await writeFile(recovery, validFile)
+    await expect(f.service.confirmImport({ id: second.id, replace: false, recover: true })).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_EXISTS' })
+    await expect(f.service.state()).rejects.toMatchObject({ code: 'AUTHENTICATOR_RECOVERY_VAULT_INVALID' })
+    expect(await readFile(recovery)).toEqual(validFile)
+    expect(await readFile(f.vaultPath, 'utf8')).toBe('changed-original')
   })
   it('detects vault changes while an import confirmation is open', async () => {
     const f = await fixture(); await f.import()
@@ -415,6 +547,13 @@ describe('optional anonymous Steam time calibration', () => {
       await expect(queryAnonymousSteamTime(vi.fn(async () => response))).rejects.toThrow('AUTHENTICATOR_TIME_UNAVAILABLE')
     })
 })
+
+async function writeSyntheticVault(f: Awaited<ReturnType<typeof fixture>>, entries: unknown[]): Promise<string> {
+  const ciphertext = f.cipher.encrypt(JSON.stringify({ schema: 2, entries })).toString('base64')
+  const file = JSON.stringify({ schema: 2, ciphertext })
+  await writeFile(f.vaultPath, file)
+  return file
+}
 
 async function fixture(extra: Partial<SteamAuthenticatorOptions> = {}) {
   const root = await realpath(await mkdtemp(join(await realpath(tmpdir()), 'steam-authenticator-test-'))); roots.push(root)

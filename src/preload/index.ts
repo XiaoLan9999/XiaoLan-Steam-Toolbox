@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { UpdateState } from '../shared/update-types'
 import type { SteamCompatibilityState } from '../shared/steam-compatibility'
-import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotPrepareInput, ScreenshotPrepareResult } from '../shared/steam-screenshots'
+import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotLibraryPage, ScreenshotLibraryQuery, ScreenshotLibrarySelection, ScreenshotPrepareInput, ScreenshotPrepareResult } from '../shared/steam-screenshots'
 import type { ArtworkBrowserState } from '../shared/artwork-browser'
 import type { GameStatusAppInfo, GameStatusDraft, GameStatusSnapshot } from '../shared/game-status'
 import type { LocalAppSimulationSnapshot } from '../shared/local-app-simulation'
@@ -97,7 +97,7 @@ const api: SteamFriendCommenterApi = {
     showRecoveryCode: input => invoke<{ viewed: boolean }>('authenticator:showRecovery', input),
     exportFile: input => invoke<SteamAuthenticatorExportResult>('authenticator:export', input),
     state: () => invoke<SteamAuthenticatorSnapshot>('authenticator:state'),
-    importFile: () => invoke<SteamAuthenticatorSnapshot | null>('authenticator:import'),
+    importFile: mode => invoke<SteamAuthenticatorSnapshot | null>('authenticator:import', mode),
     remove: input => invoke<SteamAuthenticatorSnapshot>('authenticator:remove', input),
     syncTime: () => invoke<SteamAuthenticatorSnapshot>('authenticator:syncTime'),
     copyCode: input => invoke<void>('authenticator:copyCode', input)
@@ -142,6 +142,11 @@ const api: SteamFriendCommenterApi = {
     saveDraft: input => invoke<GameStatusDraft>('gameStatus:saveDraft', input)
   },
   getScreenshotCatalog: () => invoke<ScreenshotCatalog>('screenshots:catalog'),
+  currentScreenshotUser: refreshedAt => invoke<string | null>('screenshots:currentUser', refreshedAt),
+  listScreenshotLibrary: (input: ScreenshotLibraryQuery) => invoke<ScreenshotLibraryPage>('screenshots:library', input),
+  previewLibraryScreenshot: (input: ScreenshotLibrarySelection) => invoke<string>('screenshots:libraryPreview', input),
+  openScreenshotLibraryFolder: (input: ScreenshotLibraryQuery) => invoke<void>('screenshots:libraryFolder', input),
+  queueLibraryScreenshots: (input: ScreenshotLibrarySelection) => invoke<ScreenshotImage[]>('screenshots:libraryQueue', input),
   refreshScreenshotCatalog: () => invoke<ScreenshotCatalog>('screenshots:refresh'),
   chooseScreenshotSteamDirectory: () => invoke<ScreenshotCatalog | null>('screenshots:chooseSteam'),
   getScreenshotImages: () => invoke<ScreenshotImage[]>('screenshots:images'),

@@ -60,7 +60,7 @@ async function fixture(options: { initial?: SteamAuthenticatorSnapshot; visible?
   hooks.language = options.language ?? 'en'
   const api = {
     state: vi.fn(async (): Promise<SteamAuthenticatorSnapshot> => options.initial ?? base),
-    importFile: vi.fn(async (): Promise<SteamAuthenticatorSnapshot | null> => base),
+    importFile: vi.fn(async (_mode?: 'recover'): Promise<SteamAuthenticatorSnapshot | null> => base),
     remove: vi.fn(async (_input: { id: string }): Promise<SteamAuthenticatorSnapshot> => ({ ...base, entries: [] })),
     syncTime: vi.fn(async (): Promise<SteamAuthenticatorSnapshot> => ({ ...base, timeSource: 'steam', clockWarning: null })),
     copyCode: vi.fn(async (_input: { id: string }): Promise<void> => undefined),
@@ -162,10 +162,66 @@ describe('local Steam authenticator panel', () => {
     f.api.state.mockRejectedValueOnce({ code: 'AUTHENTICATOR_VAULT_INVALID' })
     await f.advance(1_000)
     expect(text(f.root())).not.toContain('ABCDE')
-    expect(text(f.root())).toContain('Waiting for refresh')
-    expect(text(f.root())).toContain('local authenticator data could not be verified')
+    expect(text(f.root())).not.toContain('Primary guard')
+    expect(text(f.root())).toContain('vault format or account details are invalid')
+    expect(f.button('Refresh codes').disabled).toBe(false)
     await f.advance(120_000)
     expect(f.api.state).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps usable codes and copy available in a partial vault but prevents edits until a successful refresh', async () => {
+    const f = await fixture({ initial: { ...base, readOnly: { skippedEntries: 1, limitedBackups: 2 } } })
+    expect(text(f.root())).toContain('Read-only mode')
+    expect(text(f.root())).toContain('ABCDE')
+    expect(f.button('Import .maFile').disabled).toBe(true)
+    expect(f.button('Remove local authenticator for Primary guard').disabled).toBe(true)
+    await f.click('Import .maFile')
+    await f.click('Remove local authenticator for Primary guard')
+    expect(f.api.importFile).not.toHaveBeenCalled()
+    expect(f.api.remove).not.toHaveBeenCalled()
+    await f.click('Copy code for Primary guard')
+    expect(f.api.copyCode).toHaveBeenCalledWith({ id: 'guard-entry-A' })
+    f.api.state.mockResolvedValueOnce(base)
+    await f.click('Refresh codes')
+    expect(text(f.root())).not.toContain('Read-only mode')
+    expect(f.button('Import .maFile').disabled).toBe(false)
+  })
+
+  it('clears stale codes on a rejected manual read, explains decryption and allows retry without leaking error details', async () => {
+    const f = await fixture()
+    f.api.state.mockRejectedValueOnce({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED', message: 'private-diagnostic' })
+    await f.click('Refresh codes')
+    expect(text(f.root())).toContain('original Windows user')
+    expect(text(f.root())).toContain('Steam Support')
+    expect(text(f.root())).not.toContain('private-diagnostic')
+    expect(text(f.root())).not.toContain('ABCDE')
+    expect(text(f.root())).not.toContain('No authenticators imported')
+    expect(f.button('Import .maFile').disabled).toBe(true)
+    await f.click('Refresh codes')
+    expect(text(f.root())).toContain('ABCDE')
+    expect(text(f.root())).not.toContain('original Windows user')
+  })
+
+  it('offers opt-in recovery after a failed first read and permits retry after cancellation or a rejected backup', async () => {
+    const f = await fixture({ initialPromise: Promise.reject({ code: 'AUTHENTICATOR_VAULT_DECRYPT_FAILED' }) })
+    const restore = 'Restore .maFile to a separate vault'
+    expect(f.api.importFile).not.toHaveBeenCalled()
+    expect(f.button(restore).disabled).toBe(false)
+    f.api.importFile.mockResolvedValueOnce(null)
+    await f.click(restore)
+    expect(f.api.importFile).toHaveBeenCalledWith('recover')
+    expect(text(f.root())).toContain('original Windows user')
+    expect(text(f.root())).not.toContain('Authenticator imported')
+    f.api.importFile.mockRejectedValueOnce({ code: 'AUTHENTICATOR_RECOVERY_ID_REQUIRED' })
+    await f.click(restore)
+    expect(text(f.root())).toContain('containing the SteamID')
+    f.api.importFile.mockResolvedValueOnce({ ...base, usingRecoveryVault: true })
+    await f.click(restore)
+    expect(text(f.root())).toContain('Using a separate recovery vault')
+    expect(text(f.root())).not.toContain('original Windows user')
+    expect(text(f.root())).not.toContain(restore)
+    expect(text(f.root())).toContain('ABCDE')
+    expect(f.button('Import .maFile').disabled).toBe(false)
   })
 
   it('selects an import through the main process without accepting a file path or original document', async () => {
@@ -435,7 +491,8 @@ describe('authenticator UI time and error formatting', () => {
 
   it.each(['ENCRYPTED_UNSUPPORTED', 'SECRET_INVALID', 'NAME_INVALID', 'IDENTITY_INVALID', 'JSON_INVALID', 'FILE_INVALID',
     'FILE_TOO_LARGE', 'PATH_INVALID', 'FILE_UNAVAILABLE', 'FILE_CHANGED', 'STORAGE_UNAVAILABLE', 'STORAGE_FAILED',
-    'VAULT_INVALID', 'VAULT_CHANGED', 'VAULT_FULL', 'IMPORT_EXPIRED', 'REPLACE_REQUIRED', 'ENTRY_NOT_FOUND',
+    'VAULT_INVALID', 'VAULT_DECRYPT_FAILED', 'VAULT_READ_ONLY', 'VAULT_NO_USABLE_ENTRIES', 'BACKUP_INVALID',
+    'VAULT_CHANGED', 'VAULT_FULL', 'IMPORT_EXPIRED', 'REPLACE_REQUIRED', 'ENTRY_NOT_FOUND',
     'TIME_INVALID', 'TIME_UNAVAILABLE', 'CLIPBOARD_FAILED', 'BUSY'])('translates stable AUTHENTICATOR_%s without echoing the code', suffix => {
     const code = `AUTHENTICATOR_${suffix}`
     const en = steamAuthenticatorError(code, (_zh, english) => english)

@@ -82,6 +82,7 @@ describe('packaging privacy boundary', () => {
     'accounts.json',
     'maFiles/fixture.maFile',
     'steam-authenticators.vault.json',
+    'steam-authenticators.recovered.vault.json',
     'toolbox-cloud-session.bin',
     'toolbox-cloud-session.bin.fixture.tmp',
     'steam-account-switch.recovery.json',
