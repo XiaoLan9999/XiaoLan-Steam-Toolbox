@@ -1,7 +1,7 @@
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { initializeProfileDirectory } from './profile-paths'
+import { initializeProfileDirectory, localAuthenticatorDirectory } from './profile-paths'
 import { copyFile, lstat, realpath, rename, unlink } from 'node:fs/promises'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, safeStorage, shell, Tray } from 'electron'
 import { BatchQueue } from './batch-queue'
@@ -196,6 +196,8 @@ const quitDrain = new QuitDrain({
 
 // Resolve the stable storage identity (or explicit isolated profile) before locking or opening data.
 let hasSingleInstanceLock = false
+const isolatedProfile = app.commandLine.hasSwitch('user-data-dir')
+const authenticatorDirectory = () => localAuthenticatorDirectory(app.getPath('userData'), isolatedProfile)
 try {
   hasSingleInstanceLock = initializeProfileDirectory(app)
 } catch {
@@ -389,6 +391,7 @@ app.whenReady().then(async () => {
   authenticatorTimeNetwork = createSteamNetworkSession(event => diagnostics?.networkEvent(event))
   const authenticatorCipher = createSecretCipher()
   authenticator = new SteamAuthenticatorService({ vaultPath: join(app.getPath('userData'), 'steam-authenticators.vault.json'),
+    localDirectory: authenticatorDirectory(),
     cipher: { ...authenticatorCipher, isAvailable: () => process.platform === 'win32' && authenticatorCipher.isAvailable() }, fetchImpl: authenticatorTimeNetwork.fetch })
   authenticatorConfirmations = new SteamAuthenticatorConfirmationsService({
     journal: new SteamAuthenticatorConfirmationSafetyJournal({ path: join(app.getPath('userData'), 'steam-authenticator-confirmations.safety.json'),
@@ -422,6 +425,16 @@ app.whenReady().then(async () => {
       exportPendingMaterialTo: (material, destination) => authenticator!.exportPendingMaterialTo(material, destination),
       exportIsolatedRescueTo: (material, destination) => authenticator!.exportIsolatedRescueTo(material, destination),
       saveEnrolled: async material => {
+        requireAuthenticatorVisible()
+        const english = store.getLanguage() === 'en'
+        const consent = await dialog.showMessageBox(mainWindow!, { signal: authenticatorDialogs.signal, type: 'warning',
+          title: english ? 'Save this active authenticator locally?' : '保存已启用的手机令牌？',
+          message: `${material.name}\nSteamID ${material.steamId}`,
+          detail: english ? 'Keys and recovery data will be saved as plain text. Programs running as you can read them. Keep an offline backup. Cancelling retains the encrypted pending record.'
+            : '密钥和恢复资料将明文保存，同一 Windows 用户下的程序可读取。请单独离线备份。取消后仍保留加密的待处理记录。',
+          buttons: english ? ['Keep pending', 'Save as plain text'] : ['保留待处理', '明文保存'], defaultId: 0, cancelId: 0, noLink: true })
+        requireAuthenticatorVisible()
+        if (consent.response !== 1) throw new DomainError('AUTHENTICATOR_STORAGE_FAILED', 'AUTHENTICATOR_STORAGE_FAILED')
         try { return await authenticator!.saveEnrolled(material) }
         catch (failure) {
           if (!(failure instanceof DomainError) || failure.code !== 'AUTHENTICATOR_REPLACE_REQUIRED') throw failure
@@ -1022,25 +1035,26 @@ function registerIpcHandlers(): void {
   handle('authenticator:import', async (mode?: 'recover') => {
     requireAuthenticatorVisible()
     if (mode !== undefined && mode !== 'recover') throw new DomainError('AUTHENTICATOR_IMPORT_OPTIONS_INVALID', 'AUTHENTICATOR_IMPORT_OPTIONS_INVALID')
-    const recover = mode === 'recover'
-    const window = mainWindow!
-    const selected = await dialog.showOpenDialog(window, { title: store.getLanguage() === 'en' ? 'Import an exported SDA authenticator' : '导入已导出的 SDA 手机令牌',
+    const window = mainWindow!, en = store.getLanguage() === 'en'
+    const selected = await dialog.showOpenDialog(window, { title: en ? 'Import an exported SDA authenticator' : '导入已导出的 SDA 手机令牌',
       properties: ['openFile'], filters: [{ name: 'SDA maFile', extensions: ['maFile', 'mafile'] }] })
     if (selected.canceled || !selected.filePaths[0]) return null
     requireAuthenticatorVisible()
-    const consent = await dialog.showMessageBox(window, { type: 'question', title: store.getLanguage() === 'en' ? 'Import authenticator material?' : '导入验证器资料？',
-      message: store.getLanguage() === 'en' ? 'Keep the file’s available authenticator secrets encrypted locally?' : '将文件中可用的验证器资料加密保存在本机？',
-      detail: store.getLanguage() === 'en' ? 'This can include code and confirmation secrets, device information and a recovery code for private backup. Login session tokens/cookies are discarded. The source file and phone authenticator are unchanged'
-        : '可能包括验证码密钥、交易确认密钥、设备资料与急救码，以支持确认和私密备份。登录会话令牌及 Cookie 会被丢弃，不修改源文件或手机验证器',
-      buttons: store.getLanguage() === 'en' ? ['Cancel', 'Import encrypted copy'] : ['取消', '导入加密副本'], defaultId: 0, cancelId: 0, noLink: true })
-    if (consent.response !== 1) return null
-    requireAuthenticatorVisible()
-    const preview = await authenticator!.prepareImport(selected.filePaths[0], { retainSdaBackup: true, recover, offerCodesOnly: true })
+    // A stale renderer's recovery request also goes through the normal independent import.
+    const preview = await authenticator!.prepareImport(selected.filePaths[0], { retainSdaBackup: true, offerCodesOnly: true })
     try {
+      requireAuthenticatorVisible()
+      const consent = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Save this authenticator as plain text?' : '明文保存这份令牌？',
+        message: preview.name + (preview.steamId ? `\nSteamID ${preview.steamId}` : en ? '\nNo SteamID in backup' : '\n备份未提供 SteamID'),
+        detail: (preview.legacyUnavailable ? en ? 'The old vault is unreadable. Verify the account yourself. The original will be preserved.\n'
+          : '旧库无法完整读取，请自行核对备份账号。旧文件原样保留。\n' : '') +
+          (en ? 'Code and confirmation keys, device ID and recovery data may be saved in the local data folder. Programs running as you can read them. Do not share or cloud-sync. Login tokens and cookies are discarded.'
+            : '验证码密钥、确认密钥、设备标识和恢复资料将按文件内容保存在本机 data 目录。同一 Windows 用户下的程序可以读取，请勿分享或云同步。不会保存登录令牌或 Cookie。'),
+        buttons: en ? ['Cancel', 'Import as plain text'] : ['取消', '明文导入'], defaultId: 0, cancelId: 0, noLink: true })
+      if (consent.response !== 1) return null
       requireAuthenticatorVisible()
       let codesOnlyConsent = false
       if (preview.requiresCodesOnlyConsent) {
-        const en = store.getLanguage() === 'en'
         const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Import codes only?' : '只导入验证码？',
           message: preview.name,
           detail: en ? 'Some optional backup fields are invalid. Only the account and code key will be saved. Confirmation secrets, device details and recovery codes will not be saved. Replacing an existing entry also removes those details from the toolbox copy. Keep the original file.'
@@ -1050,16 +1064,7 @@ function registerIpcHandlers(): void {
         requireAuthenticatorVisible()
         codesOnlyConsent = true
       }
-      if (recover) {
-        const en = store.getLanguage() === 'en'
-        const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Confirm the account in your backup' : '请核对备份中的账号',
-          message: `${preview.name}\nSteamID: ${preview.steamId}`,
-          detail: en ? 'The original vault is unreadable, so its accounts cannot be compared. Confirm this backup is yours. The toolbox will use a separate encrypted vault with this account. The original vault and Steam Guard are unchanged.'
-            : '原库不可读，无法比对原账号。请确认备份属于你。工具箱将改用只含此账号的独立加密恢复库，原库和 Steam 手机令牌保持不变。',
-          buttons: en ? ['Cancel', 'Create separate recovery vault'] : ['取消', '创建独立恢复库'], defaultId: 0, cancelId: 0, noLink: true })
-        if (choice.response !== 1) return null
-      } else if (preview.replacesId) {
-        const en = store.getLanguage() === 'en'
+      if (preview.replacesId) {
         const choice = await dialog.showMessageBox(window, { type: 'warning', title: en ? 'Replace this saved authenticator?' : '替换已保存的令牌？',
           message: preview.name, detail: en ? 'Only this toolbox copy is replaced; the source file and Steam mobile authenticator remain unchanged'
             : '只替换工具箱中这一份令牌，不修改源文件或手机 Steam 验证器',
@@ -1067,7 +1072,7 @@ function registerIpcHandlers(): void {
         if (choice.response !== 1) return null
       }
       requireAuthenticatorVisible()
-      const state = await authenticator!.confirmImport({ id: preview.id, replace: Boolean(preview.replacesId), recover, codesOnlyConsent })
+      const state = await authenticator!.confirmImport({ id: preview.id, replace: Boolean(preview.replacesId), codesOnlyConsent })
       requireAuthenticatorVisible(); return state
     } finally { authenticator!.cancelImport(preview.id) }
   })
@@ -1078,7 +1083,8 @@ function registerIpcHandlers(): void {
     if (!entry) throw new DomainError('AUTHENTICATOR_NOT_FOUND', 'AUTHENTICATOR_NOT_FOUND')
     const en = store.getLanguage() === 'en'
     const choice = await dialog.showMessageBox(mainWindow!, { type: 'warning', title: en ? 'Remove the local authenticator copy?' : '删除本地令牌副本？', message: entry.name,
-      detail: en ? 'This does not disable Steam Guard, modify the original maFile, or remove the phone authenticator' : '不会关闭 Steam Guard、修改原 maFile 或移除手机验证器',
+      detail: en ? 'Removes the local copy or hides a legacy entry. The old encrypted vault, source maFile and Steam Guard stay unchanged.'
+        : '将删除本机明文副本。旧库记录只从列表隐藏。不会修改旧加密库、源 maFile 或 Steam 手机令牌。',
       buttons: en ? ['Cancel', 'Remove local copy'] : ['取消', '删除本地副本'], defaultId: 0, cancelId: 0, noLink: true })
     requireAuthenticatorVisible()
     const result = await (choice.response === 1 ? authenticator!.remove(input.id) : authenticator!.state())
@@ -1360,6 +1366,7 @@ function registerIpcHandlers(): void {
         filters: [{ name: en ? 'Diagnostic JSON' : '诊断 JSON', extensions: ['json'] }]
       })
       if (selected.canceled || !selected.filePath || !mainWindow || mainWindow.isDestroyed()) return null
+      await assertStorageExportPath(selected.filePath, app.getPath('userData'), authenticatorDirectory())
       diagnostics?.sample('memory')
       return await writeDiagnosticReport(selected.filePath, {
         userDataDirectory: app.getPath('userData'), diagnosticsDirectory: join(app.getPath('userData'), 'diagnostics'),
@@ -1451,7 +1458,7 @@ function registerIpcHandlers(): void {
     if (selected.canceled || !selected.filePath) return null
     const destination = resolve(selected.filePath)
     const profile = app.getPath('userData')
-    await assertStorageExportPath(destination, profile)
+    await assertStorageExportPath(destination, profile, authenticatorDirectory())
     if (exportInProgress) throw new DomainError('EXPORT_BUSY', '数据导出正在进行中')
     exportInProgress = true
     const temporaryPath = `${destination}.${randomUUID()}.tmp`
@@ -1459,9 +1466,9 @@ function registerIpcHandlers(): void {
     try {
       // Sanitize locally before putting any backup in a potentially cloud-synced destination.
       await store.exportDatabase(stagingPath)
-      await assertStorageExportPath(destination, profile)
+      await assertStorageExportPath(destination, profile, authenticatorDirectory())
       await copyFile(stagingPath, temporaryPath)
-      await assertStorageExportPath(destination, profile)
+      await assertStorageExportPath(destination, profile, authenticatorDirectory())
       await rename(temporaryPath, destination)
       return { path: destination }
     } finally {

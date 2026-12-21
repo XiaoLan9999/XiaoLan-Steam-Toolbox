@@ -3,6 +3,7 @@ import { constants, type Stats } from 'node:fs'
 import { link, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { DomainError } from '../shared/domain'
+import { ensurePrivateAuthenticatorDirectory } from './authenticator-permissions'
 import type { SteamAuthenticatorCapabilities, SteamAuthenticatorImportPreview, SteamAuthenticatorSnapshot } from '../shared/steam-authenticator'
 import type { SecretCipher } from './store'
 import type { EnrollmentIssuedMaterialRescue } from './steam-authenticator-enrollment'
@@ -166,7 +167,7 @@ function backupFields(input: Record<string, unknown>): SdaBackup | undefined {
   return Object.keys(backup).length ? backup as SdaBackup : undefined
 }
 
-// Only after successful decryption. Empty placeholders mean "not supplied", just as on
+// Only after the storage envelope has been verified. Empty placeholders are absent, as on
 // import. An unusable optional field disables its capability, never another entry's code.
 function readBackup(value: unknown): { backup?: SdaBackup; limited: boolean } {
   if (value == null) return { limited: false }
@@ -238,6 +239,14 @@ interface LoadedVault {
   entries: VaultEntry[]
   readOnly?: SteamAuthenticatorSnapshot['readOnly']
   recovered?: boolean
+  // Legacy rows are references. Never copy unrelated DPAPI-protected secrets to disk as plaintext.
+  local?: {
+    legacyIds: string[] | null
+    legacyRows: VaultEntry[]
+    legacyProof: FileProof | null
+    unavailable?: boolean
+    partial?: SteamAuthenticatorSnapshot['legacyPartial']
+  }
 }
 const recoveryPath = (path: string): string => path.replace(/(?:\.vault)?\.json$/i, '') + '.recovered.vault.json'
 const unavailableVault = (error: unknown): boolean => error instanceof DomainError &&
@@ -295,6 +304,8 @@ function duplicates(entries: VaultEntry[], candidate: ParsedAuthenticator): Vaul
 
 export interface SteamAuthenticatorOptions {
   vaultPath: string
+  /** Dedicated local data directory. Omitted only by legacy vault clients. */
+  localDirectory?: string
   cipher: SecretCipher
   now?: () => number
   monotonicNow?: () => number
@@ -358,7 +369,8 @@ export class EncryptedAuthenticatorStateStore {
 
 export class SteamAuthenticatorService {
   private tail: Promise<unknown> = Promise.resolve()
-  private pending: { preview: SteamAuthenticatorImportPreview; candidate: ParsedAuthenticator; proof: FileProof | null; expires: number; recover: boolean } | null = null
+  private pending: { preview: SteamAuthenticatorImportPreview; candidate: ParsedAuthenticator; proof: FileProof | null; legacyProof?: FileProof | null; expires: number; recover: boolean } | null = null
+  private hasLocalFile = false
   private usingRecoveryVault = false
   private calibrated: { offsetMs: number; wall: number; monotonic: number } | null = null
   private syncFailed = false
@@ -379,19 +391,24 @@ export class SteamAuthenticatorService {
     return join(await checkedDirectory(dirname(this.options.vaultPath), true), basename(this.options.vaultPath))
   }
   private async load(): Promise<LoadedVault> {
-    if (!this.available()) throw fail('STORAGE_UNAVAILABLE')
+    return this.options.localDirectory !== undefined ? this.loadLocal(this.options.localDirectory) : this.loadLegacy()
+  }
+  private async loadLegacy(): Promise<LoadedVault> {
+    if (this.options.localDirectory === undefined && !this.available()) throw fail('STORAGE_UNAVAILABLE')
     const path = await this.vaultPath(), recovery = recoveryPath(path)
     // Never silently fall back to an empty or unrelated vault after a failed recovery read.
     try {
       const file = await boundedFile(recovery, MAX_VAULT_BYTES, true)
       if (file) {
         this.usingRecoveryVault = true
+        if (!this.available()) throw fail('STORAGE_UNAVAILABLE')
         return this.decodeVault(recovery, file, true)
       }
       if (this.usingRecoveryVault) throw fail('RECOVERY_VAULT_INVALID')
     } catch { throw fail('RECOVERY_VAULT_INVALID') }
     const file = await boundedFile(path, MAX_VAULT_BYTES, true)
     if (!file) return { path, entries: [], proof: null }
+    if (!this.available()) throw fail('STORAGE_UNAVAILABLE')
     return this.decodeVault(path, file, false)
   }
   private decodeVault(path: string, file: { bytes: Buffer; proof: FileProof }, recovered: boolean): LoadedVault {
@@ -411,37 +428,115 @@ export class SteamAuthenticatorService {
       if (!record(vault) || !exactKeys(vault, fields) || !(vault.schema instanceof JsonNumber) || vault.schema.source !== envelope.schema.source
         || recovered && (vault.schema.source !== '2' || vault.purpose !== 'authenticator-recovery')
         || !Array.isArray(vault.entries) || vault.entries.length > MAX_ENTRIES) throw fail('VAULT_INVALID')
-      const entries: VaultEntry[] = [], identities: VaultEntry[] = []
-      let skippedEntries = 0, limitedBackups = 0
-      for (const value of vault.entries) {
-        const keys = record(value) && Object.hasOwn(value, 'backup') && vault.schema.source === '2' ? ['id', 'name', 'steamId', 'sharedSecret', 'backup'] : ['id', 'name', 'steamId', 'sharedSecret']
-        if (!record(value) || !exactKeys(value, keys) || typeof value.id !== 'string' || !ID.test(value.id)
-          || typeof value.name !== 'string' || !ACCOUNT_NAME.test(value.name) || value.steamId !== null && steamId(value.steamId) !== value.steamId
-          || typeof value.sharedSecret !== 'string' || identities.some(entry => entry.id === value.id)) throw fail('VAULT_INVALID')
-        const { backup, limited } = readBackup(value.backup)
-        const entry: VaultEntry = { id: value.id, name: value.name, steamId: value.steamId as string | null, sharedSecret: value.sharedSecret,
-          ...(backup ? { backup } : {}) }
-        // Check identities even for rows that cannot generate a code. A bad key must
-        // never mask an ambiguous name, ID or Steam account elsewhere in this vault.
-        if (duplicates(identities, entry)) throw fail('VAULT_INVALID')
-        identities.push(entry)
-        try { secretBytes(entry.sharedSecret).fill(0) }
-        catch (error) {
-          if (!(error instanceof DomainError) || error.code !== 'AUTHENTICATOR_SECRET_INVALID') throw error
-          skippedEntries++
-          continue
-        }
-        if (limited) limitedBackups++
-        entries.push(entry)
-      }
-      if (skippedEntries && !entries.length) throw fail('VAULT_NO_USABLE_ENTRIES')
-      return { path, entries, recovered, proof: file.proof, ...(skippedEntries || limitedBackups ? { readOnly: { skippedEntries, limitedBackups } } : {}) }
+      return { path, proof: file.proof, recovered, ...this.validatedRows(vault.entries, vault.schema.source === '2') }
     } catch (error) {
       if (error instanceof DomainError && ['AUTHENTICATOR_VAULT_DECRYPT_FAILED', 'AUTHENTICATOR_VAULT_NO_USABLE_ENTRIES'].includes(error.code)) throw error
       throw fail('VAULT_INVALID')
     }
   }
+  private validatedRows(values: unknown[], allowBackup: boolean): Pick<LoadedVault, 'entries' | 'readOnly'> {
+    const entries: VaultEntry[] = [], identities: VaultEntry[] = []
+    let skippedEntries = 0, limitedBackups = 0
+    for (const value of values) {
+      const keys = record(value) && Object.hasOwn(value, 'backup') && allowBackup ? ['id', 'name', 'steamId', 'sharedSecret', 'backup'] : ['id', 'name', 'steamId', 'sharedSecret']
+      if (!record(value) || !exactKeys(value, keys) || typeof value.id !== 'string' || !ID.test(value.id)
+        || typeof value.name !== 'string' || !ACCOUNT_NAME.test(value.name) || value.steamId !== null && steamId(value.steamId) !== value.steamId
+        || typeof value.sharedSecret !== 'string' || identities.some(entry => entry.id === value.id)) throw fail('VAULT_INVALID')
+      const { backup, limited } = readBackup(value.backup)
+      const entry: VaultEntry = { id: value.id, name: value.name, steamId: value.steamId as string | null, sharedSecret: value.sharedSecret,
+        ...(backup ? { backup } : {}) }
+      // Check identities even for rows that cannot generate a code. A bad key must
+      // never mask an ambiguous name, ID or Steam account elsewhere in this vault.
+      if (duplicates(identities, entry)) throw fail('VAULT_INVALID')
+      identities.push(entry)
+      try { secretBytes(entry.sharedSecret).fill(0) }
+      catch (error) {
+        if (!(error instanceof DomainError) || error.code !== 'AUTHENTICATOR_SECRET_INVALID') throw error
+        skippedEntries++
+        continue
+      }
+      if (limited) limitedBackups++
+      entries.push(entry)
+    }
+    if (skippedEntries && !entries.length) throw fail('VAULT_NO_USABLE_ENTRIES')
+    return { entries, ...(skippedEntries || limitedBackups ? { readOnly: { skippedEntries, limitedBackups } } : {}) }
+  }
+  private decodeLocal(bytes: Buffer): { entries: VaultEntry[]; legacyIds?: string[] } {
+    const value = strictJson(decode(bytes))
+    if (!record(value) || !exactKeys(value, ['schema', 'entries', 'legacyIds', 'checksum']) ||
+      !(value.schema instanceof JsonNumber) || value.schema.source !== '3' ||
+      !Array.isArray(value.entries) || value.entries.length > MAX_ENTRIES ||
+      value.legacyIds !== null && (!Array.isArray(value.legacyIds) || value.legacyIds.length > MAX_ENTRIES ||
+      !value.legacyIds.every(id => typeof id === 'string' && ID.test(id)) ||
+      new Set(value.legacyIds).size !== value.legacyIds.length)) throw fail('LOCAL_INVALID')
+    // This checksum detects accidental damage. It is not encryption or a signature.
+    const payload = { schema: 3, entries: value.entries, legacyIds: value.legacyIds }
+    if (value.checksum !== createHash('sha256').update(JSON.stringify(payload)).digest('hex')) throw fail('LOCAL_INVALID')
+    const { entries, readOnly } = this.validatedRows(value.entries, true)
+    if (readOnly || entries.some(row => payload.legacyIds?.includes(row.id))) throw fail('LOCAL_INVALID')
+    return { entries, legacyIds: value.legacyIds ?? undefined }
+  }
+  private async loadLocal(directory: string): Promise<LoadedVault> {
+    checkedLocalPath(directory)
+    const lower = resolve(directory).toLowerCase()
+    if ([process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial].some(root =>
+      root && (lower === resolve(root).toLowerCase() || lower.startsWith(resolve(root).toLowerCase() + '\\')))) throw fail('LOCAL_PERMISSIONS')
+    let path: string
+    let proof: FileProof | null = null, entries: VaultEntry[] = [], legacyIds: string[] | undefined
+    try {
+      const resolved = await checkedDirectory(directory, true)
+      if (!samePath(resolved, directory)) throw fail('LOCAL_PERMISSIONS')
+      directory = resolved
+      path = join(directory, 'authenticators.local.json')
+      await ensurePrivateAuthenticatorDirectory(directory, path)
+      const file = await boundedFile(path, MAX_VAULT_BYTES, true)
+      if (file) {
+        this.hasLocalFile = true
+        proof = file.proof
+        try { ({ entries, legacyIds } = this.decodeLocal(file.bytes)) }
+        finally { file.bytes.fill(0) }
+      } else if (this.hasLocalFile) throw fail('LOCAL_MISSING')
+    } catch (error) {
+      if (error instanceof DomainError && ['AUTHENTICATOR_LOCAL_PERMISSIONS', 'AUTHENTICATOR_LOCAL_MISSING'].includes(error.code)) throw error
+      throw fail('LOCAL_INVALID')
+    }
+    // null means we haven't been able to enumerate the old vault yet. An empty
+    // list means there are no outstanding references. Never make local codes
+    // depend on decryption, even if only part of the old vault is available.
+    const local: NonNullable<LoadedVault['local']> = { legacyIds: legacyIds ?? null, legacyRows: [], legacyProof: null }
+    if (!legacyIds || legacyIds.length) {
+      let legacy: LoadedVault | undefined
+      try { legacy = await this.loadLegacy() } catch { local.unavailable = true }
+      if (legacy) {
+        local.legacyProof = legacy.proof
+        local.legacyIds = legacyIds ?? []
+        local.partial = legacy.readOnly
+        for (const row of legacy.entries) {
+          if (legacyIds && !legacyIds.includes(row.id)) continue
+          // A previously unavailable legacy file can return after a new local import.
+          // Never pair its confirmation or recovery material with a local entry.
+          if (entries.some(entry => entry.id === row.id || entry.name.toLowerCase() === row.name.toLowerCase() ||
+            entry.steamId !== null && entry.steamId === row.steamId) || entries.length >= MAX_ENTRIES) continue
+          if (!legacyIds) local.legacyIds.push(row.id)
+          local.legacyRows.push(row)
+          entries.push(row)
+        }
+        if (local.legacyRows.length < local.legacyIds.length) local.unavailable = true
+      }
+    }
+    return { path, proof, entries, local }
+  }
+  private encodeLocal(local: NonNullable<LoadedVault['local']>, entries: VaultEntry[]): Buffer {
+    const legacy = new Set(local.legacyRows)
+    const removed = new Set(local.legacyRows.filter(row => !entries.includes(row)).map(row => row.id))
+    const payload = { schema: 3, entries: entries.filter(row => !legacy.has(row)), legacyIds: local.legacyIds?.filter(id => !removed.has(id)) ?? null }
+    const checksum = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+    const bytes = Buffer.from(JSON.stringify({ ...payload, checksum }))
+    if (bytes.length > MAX_VAULT_BYTES) { bytes.fill(0); throw fail('VAULT_FULL') }
+    return bytes
+  }
   private async recoverySource(): Promise<LoadedVault> {
+    if (this.options.localDirectory !== undefined) throw fail('IMPORT_OPTIONS_INVALID')
     if (!this.available()) throw fail('STORAGE_UNAVAILABLE')
     const path = await this.vaultPath()
     if (this.usingRecoveryVault || await boundedFile(recoveryPath(path), MAX_VAULT_BYTES, true)) throw fail('RECOVERY_EXISTS')
@@ -455,23 +550,40 @@ export class SteamAuthenticatorService {
     }
     throw fail('VAULT_CHANGED')
   }
-  private async save(current: LoadedVault, entries: VaultEntry[], recoverFrom?: FileProof): Promise<void> {
-    if (current.readOnly) throw fail('VAULT_READ_ONLY')
+  private encodeLegacy(current: LoadedVault, entries: VaultEntry[]): Buffer {
+    if (this.options.localDirectory !== undefined) throw fail('STORAGE_FAILED')
     const encrypted = this.options.cipher.encrypt(JSON.stringify({ schema: 2, entries, ...(current.recovered ? { purpose: 'authenticator-recovery' } : {}) }))
     if (!Buffer.isBuffer(encrypted) || !encrypted.length || encrypted.length > MAX_VAULT_BYTES / 2) throw fail('STORAGE_FAILED')
     const bytes = Buffer.from(JSON.stringify({ schema: 2, ciphertext: encrypted.toString('base64') })); encrypted.fill(0)
+    return bytes
+  }
+  private async save(current: LoadedVault, entries: VaultEntry[], recoverFrom?: FileProof): Promise<void> {
+    if (current.readOnly) throw fail('VAULT_READ_ONLY')
     const directory = dirname(current.path), before = await lstat(directory), temporary = join(directory, `.authenticator-${randomUUID()}.tmp`)
+    if (current.local) await ensurePrivateAuthenticatorDirectory(directory, current.path)
+    const bytes = current.local ? this.encodeLocal(current.local, entries) : this.encodeLegacy(current, entries)
     let created = false
     let temporaryProof: FileProof | undefined
+    let latest, staged
     try {
       const output = await open(temporary, 'wx', 0o600); created = true
       try { await output.writeFile(bytes); await output.sync(); temporaryProof = proof(await output.stat(), bytes) } finally { await output.close() }
-      const latest = await boundedFile(current.path, MAX_VAULT_BYTES, true)
-      const staged = await boundedFile(temporary, MAX_VAULT_BYTES)
+      latest = await boundedFile(current.path, MAX_VAULT_BYTES, true)
+      staged = await boundedFile(temporary, MAX_VAULT_BYTES)
       const after = await lstat(directory)
       if (!temporaryProof || !sameProof(temporaryProof, staged?.proof ?? null) || !sameProof(current.proof, latest?.proof ?? null) || before.dev !== after.dev || before.ino !== after.ino || after.isSymbolicLink()
         || !samePath(await checkedDirectory(directory, false), directory)) throw fail('VAULT_CHANGED')
-      if (recoverFrom) {
+      if (current.local) {
+        if (!staged || recoverFrom) throw fail('STORAGE_FAILED')
+        this.decodeLocal(staged.bytes)
+        if (current.proof) await rename(temporary, current.path)
+        else {
+          // Never replace a file created after the initial existence check.
+          try { await link(temporary, current.path) } catch { throw fail('VAULT_CHANGED') }
+          await unlink(temporary)
+        }
+        this.hasLocalFile = true
+      } else if (recoverFrom) {
         const source = await this.vaultPath()
         if (!current.recovered || current.proof || !samePath(current.path, recoveryPath(source)) ||
           !sameProof(recoverFrom, (await boundedFile(source, MAX_VAULT_BYTES))?.proof ?? null)) throw fail('VAULT_CHANGED')
@@ -489,10 +601,13 @@ export class SteamAuthenticatorService {
         await rename(temporary, current.path)
       }
       created = false
-    } finally { bytes.fill(0); if (created) await unlink(temporary).catch(() => undefined) }
+    } finally {
+      bytes.fill(0); latest?.bytes.fill(0); staged?.bytes.fill(0)
+      if (created) await unlink(temporary).catch(() => undefined)
+    }
   }
   private async snapshot(): Promise<SteamAuthenticatorSnapshot> {
-    const available = this.available()
+    const available = this.options.localDirectory !== undefined || this.available()
     const vault = available ? await this.load() : null
     const now = this.now(), monotonic = this.monotonic()
     if (this.pending && now > this.pending.expires) this.pending = null
@@ -504,6 +619,9 @@ export class SteamAuthenticatorService {
     const effective = now + (this.calibrated?.offsetMs ?? 0)
     const expiresAt = Math.ceil(now + (Math.floor(effective / 30000) + 1) * 30000 - effective)
     return { ...common, ...(vault.readOnly ? { readOnly: vault.readOnly } : {}), ...(vault.recovered ? { usingRecoveryVault: true } : {}),
+      ...(vault.local ? { storage: !vault.proof && vault.local.legacyRows.length ? 'legacy' as const : 'local' as const,
+        ...(vault.local.unavailable ? { legacyUnavailable: true } : {}),
+        ...(vault.local.partial ? { legacyPartial: vault.local.partial } : {}) } : {}),
       entries: vault.entries.map(entry => ({ id: entry.id, name: entry.name, steamId: entry.steamId,
       code: generateSteamGuardCode(entry.sharedSecret, Math.floor(effective / 1000)), expiresAt, timeSource, capabilities: capabilities(entry) })) }
   }
@@ -533,10 +651,11 @@ export class SteamAuthenticatorService {
       if (recover && !candidate.steamId) throw fail('RECOVERY_ID_REQUIRED')
       const existing = duplicates(current.entries, candidate)
       if (!existing && current.entries.length >= MAX_ENTRIES) throw fail('VAULT_FULL')
-      const preview = { id: randomUUID(), name: candidate.name, steamId: candidate.steamId ?? existing?.steamId ?? null, replacesId: existing?.id ?? null,
+      // A matching label alone cannot establish ownership of a new confirmation key.
+      const preview = { id: randomUUID(), name: candidate.name, steamId: candidate.steamId, replacesId: existing?.id ?? null,
+        ...(current.local?.unavailable ? { legacyUnavailable: true } : {}),
         ...(requiresCodesOnlyConsent ? { requiresCodesOnlyConsent: true } : {}) }
-      candidate.steamId = preview.steamId
-      this.pending = { preview, candidate, proof: current.proof, expires: this.now() + 5 * 60 * 1000, recover }
+      this.pending = { preview, candidate, proof: current.proof, legacyProof: current.local?.legacyProof, expires: this.now() + 5 * 60 * 1000, recover }
       return { ...preview }
     })
   }
@@ -554,7 +673,8 @@ export class SteamAuthenticatorService {
         return this.snapshot()
       }
       const current = await this.load()
-      if (!sameProof(current.proof, pending.proof)) throw fail('VAULT_CHANGED')
+      if (!sameProof(current.proof, pending.proof) || !sameProof(current.local?.legacyProof ?? null, pending.legacyProof ?? null) ||
+        !!pending.preview.legacyUnavailable !== !!current.local?.unavailable) throw fail('VAULT_CHANGED')
       const existing = duplicates(current.entries, pending.candidate)
       if ((existing?.id ?? null) !== pending.preview.replacesId) throw fail('VAULT_CHANGED')
       if (existing && !input.replace) throw fail('REPLACE_REQUIRED')
@@ -659,7 +779,7 @@ export class SteamAuthenticatorService {
       checkedLocalPath(destination)
       if (!new RegExp(`\\.${extension}$`, 'i').test(destination)) throw fail('PATH_INVALID')
       const directory = await checkedDirectory(dirname(destination), false), target = join(directory, basename(destination))
-      if (samePath(target, protectedPath)) throw fail('PATH_INVALID')
+      if (samePath(target, protectedPath) || this.options.localDirectory && samePath(directory, this.options.localDirectory)) throw fail('PATH_INVALID')
       const absent = async (): Promise<void> => {
         try { await lstat(target) } catch (error) {
           if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return

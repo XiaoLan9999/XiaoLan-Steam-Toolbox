@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -83,6 +85,8 @@ describe('packaging privacy boundary', () => {
     'maFiles/fixture.maFile',
     'steam-authenticators.vault.json',
     'steam-authenticators.recovered.vault.json',
+    'data/authenticators/authenticators.local.json',
+    'data/authenticators/.authenticator-fixture.tmp',
     'toolbox-cloud-session.bin',
     'toolbox-cloud-session.bin.fixture.tmp',
     'steam-account-switch.recovery.json',
@@ -91,6 +95,29 @@ describe('packaging privacy boundary', () => {
     '.env'
   ])('does not select private diagnostics or runtime data %s', path => {
     expect(selected(path, config.files)).toBe(false)
+  })
+
+  it('ignores local authenticator files even outside data and rejects forced staging in the source audit', () => {
+    const parent = realpathSync(tmpdir()), prefix = 'sfc-local-privacy-'
+    const cwd = mkdtempSync(join(parent, prefix))
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
+    const options = { cwd, env, windowsHide: true, encoding: 'utf8' } as const
+    const files = ['copies/authenticators.local.json', 'copies/.authenticator-fixture.tmp']
+    try {
+      execFileSync('git', ['init', '--quiet'], options)
+      mkdirSync(join(cwd, 'scripts'))
+      mkdirSync(join(cwd, 'copies'))
+      for (const path of ['.gitignore', 'scripts/audit-source.mjs']) copyFileSync(join(root, path), join(cwd, path))
+      for (const path of files) writeFileSync(join(cwd, path), '{}')
+      expect(execFileSync('git', ['check-ignore', '--', ...files], options).trim().split(/\r?\n/)).toEqual(files)
+      execFileSync('git', ['add', '--force', '--', ...files], options)
+      const audit = spawnSync(process.execPath, ['scripts/audit-source.mjs'], options)
+      expect(audit.status).toBe(1)
+      for (const path of files) expect(audit.stderr).toContain(path)
+    } finally {
+      if (dirname(cwd) !== parent || !basename(cwd).startsWith(prefix) || realpathSync(cwd) !== cwd) throw new Error('Unsafe test cleanup')
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 
   it('does not build or package the retired Steam switch host even if an old output exists', () => {

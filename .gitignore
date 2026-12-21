@@ -32,6 +32,7 @@ maFiles/
 *.[mM][aA][fF][iI][lL][eE]
 steam-authenticators.vault.json
 steam-authenticators.recovered.vault.json
+authenticators.local.json
 toolbox-cloud-session.bin
 toolbox-cloud-session.bin.*.tmp
 steam-account-switch.recovery.json

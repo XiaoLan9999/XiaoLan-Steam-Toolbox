@@ -26,6 +26,9 @@ export interface SteamAuthenticatorEntry {
 export interface SteamAuthenticatorSnapshot {
   entries: SteamAuthenticatorEntry[]
   secretStorageAvailable: boolean
+  storage?: 'local' | 'legacy'
+  legacyUnavailable?: boolean
+  legacyPartial?: { skippedEntries: number; limitedBackups: number }
   // A partial read must never be persisted over the original vault.
   readOnly?: { skippedEntries: number; limitedBackups: number }
   usingRecoveryVault?: boolean
@@ -39,6 +42,7 @@ export interface SteamAuthenticatorImportPreview {
   steamId: string | null
   replacesId: string | null
   requiresCodesOnlyConsent?: boolean
+  legacyUnavailable?: boolean
 }
 
 export interface SteamAuthenticatorApi {

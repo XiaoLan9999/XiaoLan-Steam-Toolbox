@@ -12,6 +12,9 @@ import './steam-account-tools.css'
 export function steamAuthenticatorError(code: unknown, t: Translate): string {
   switch (code) {
     case 'AUTHENTICATOR_STORAGE_UNAVAILABLE': return t('本机安全存储不可用，未读取或导入令牌密钥', 'Local secure storage is unavailable; authenticator secrets were not read or imported')
+    case 'AUTHENTICATOR_LOCAL_PERMISSIONS': return t('无法将令牌目录的访问权限限制为当前用户。请检查本地目录权限，再刷新验证码', 'Cannot restrict access to the authenticator folder to your Windows account. Check the folder permissions, then refresh codes')
+    case 'AUTHENTICATOR_LOCAL_INVALID': return t('本地令牌文件无法读取，未覆盖原件。请保留原文件，核对备份后刷新验证码', 'Cannot read the local authenticator file. The original was not overwritten. Keep it, check your backup, then refresh codes')
+    case 'AUTHENTICATOR_LOCAL_MISSING': return t('找不到本地令牌文件，未自动新建。请将原文件放回原处，再刷新验证码', 'The local authenticator file is missing. No new file was created. Restore the original to its previous location, then refresh codes')
     case 'AUTHENTICATOR_ENCRYPTED_UNSUPPORTED': return t('暂不支持加密的 .maFile，请在已有验证器中准备可导入的文件并妥善保管', 'Encrypted .maFile files are not supported; prepare an importable file in your existing authenticator and keep it private')
     case 'AUTHENTICATOR_SECRET_INVALID': case 'AUTHENTICATOR_NAME_INVALID': case 'AUTHENTICATOR_IDENTITY_INVALID':
     case 'AUTHENTICATOR_JSON_INVALID': case 'AUTHENTICATOR_FILE_INVALID': return t('无法识别这个 .maFile，请选择已有验证器导出的有效文件', 'This .maFile could not be read; choose a valid export from your existing authenticator')
@@ -27,7 +30,7 @@ export function steamAuthenticatorError(code: unknown, t: Translate): string {
     case 'AUTHENTICATOR_BACKUP_INVALID': return t('所选 .maFile 的备份资料格式异常，未导入。请核对原始备份', 'The selected .maFile contains invalid backup data. Check the original backup and retry')
     case 'AUTHENTICATOR_VAULT_CHANGED': case 'AUTHENTICATOR_ENTRY_NOT_FOUND': return t('这个令牌记录已变化，请刷新列表后重试', 'This authenticator entry changed; refresh the list and try again')
     case 'AUTHENTICATOR_VAULT_FULL': return t('本机令牌记录已达到上限，请整理后再导入', 'The local authenticator limit was reached; remove unused entries before importing')
-    case 'AUTHENTICATOR_STORAGE_FAILED': return t('未能加密保存令牌，原有记录未被自动覆盖，请重试', 'The authenticator could not be saved securely; existing records were not automatically overwritten, so try again')
+    case 'AUTHENTICATOR_STORAGE_FAILED': return t('未能保存令牌，请检查本地存储空间和权限后重试', 'Could not save the authenticator. Check disk space and folder permissions and try again')
     case 'AUTHENTICATOR_IMPORT_EXPIRED': case 'AUTHENTICATOR_REPLACE_REQUIRED': return t('导入确认已失效，请重新选择文件并确认', 'The import confirmation expired; select the file and confirm again')
     case 'AUTHENTICATOR_BUSY': return t('上一项令牌操作尚未完成，请稍候', 'The previous authenticator operation is still running')
     case 'AUTHENTICATOR_TIME_INVALID': case 'AUTHENTICATOR_TIME_UNAVAILABLE': return t('暂时无法同步 Steam 时间，请核对系统时间后重试', 'Steam time could not be synchronized; check the system clock and try again')
@@ -82,7 +85,7 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
   const [operation, setOperation] = useState<'read' | 'import' | 'restore' | 'remove' | 'sync' | 'copy' | 'export' | 'recovery' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<'imported' | 'removed' | 'copied' | 'exported' | 'exported-codes' | 'recovery-viewed' | null>(null)
+  const [notice, setNotice] = useState<'imported' | 'imported-local' | 'removed' | 'removed-list' | 'copied' | 'exported' | 'exported-codes' | 'recovery-viewed' | null>(null)
   const generation = useRef(0)
   const pending = useRef(false)
   const current = useRef<SteamAuthenticatorSnapshot | null>(null)
@@ -173,17 +176,18 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
           : kind === 'sync' ? await api.syncTime() : await api.state()
         if (value && activeRef.current && epoch === generation.current) {
           current.current = value; setSnapshot(value); setMetadata(confirmationMetadata(value)); setNow(Date.now())
-          if (kind === 'import' || kind === 'restore') { setError(null); setNotice('imported') }
-          if (kind === 'remove' && !value.entries.some(entry => entry.id === id)) setNotice('removed')
+          if (kind === 'import' || kind === 'restore') { setError(null); setNotice(value.storage ? 'imported-local' : 'imported') }
+          if (kind === 'remove' && !value.entries.some(entry => entry.id === id)) setNotice(value.storage ? 'removed-list' : 'removed')
         }
       }
     } catch (failure) {
       if (activeRef.current && epoch === generation.current) {
         const code = errorIdentifier(failure)
-        if (kind === 'read' || kind === 'sync' || canRecover(code) || code === 'AUTHENTICATOR_RECOVERY_VAULT_INVALID') {
+        const localFailure = code.startsWith('AUTHENTICATOR_LOCAL_')
+        if (kind === 'read' || kind === 'sync' || canRecover(code) || localFailure || code === 'AUTHENTICATOR_RECOVERY_VAULT_INVALID') {
           current.current = null; setSnapshot(null); setMetadata([])
         }
-        if (kind === 'restore' && code !== 'AUTHENTICATOR_RECOVERY_EXISTS' && code !== 'AUTHENTICATOR_RECOVERY_VAULT_INVALID') setRestoreError(code)
+        if (kind === 'restore' && !localFailure && code !== 'AUTHENTICATOR_RECOVERY_EXISTS' && code !== 'AUTHENTICATOR_RECOVERY_VAULT_INVALID') setRestoreError(code)
         else setError(code)
       }
     } finally {
@@ -200,20 +204,27 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
     </nav>
     <section className="game-status-card" role="tabpanel" id="steam-authenticator-codes-panel" aria-labelledby="steam-authenticator-codes-tab" hidden={tab !== 'codes'}>
       <div className="game-status-section-title"><div><h3>{t('已导入的令牌', 'Imported authenticators')}</h3>
-        <p>{t('文件选择、覆盖确认和删除确认都在系统窗口中完成，页面不接收文件路径、原文或密钥', 'File selection, replacement and removal are confirmed in native windows; this page never receives file paths, file contents or secrets')}</p></div>
+        {snapshot?.storage === 'legacy' && <p>{t('当前显示旧加密库中的令牌。导入时会保留旧库原件', 'Showing authenticators from the old encrypted vault. Importing leaves the original vault intact')}</p>}</div>
         {snapshot && <span className="game-status-badge">{snapshot.timeSource === 'steam' ? t('Steam 时间', 'Steam time') : t('本机时间', 'Local time')}</span>}</div>
-      <div className="game-status-notice info"><strong>{t('验证码、确认材料与备份分开管理', 'Codes, confirmation materials and backups are managed separately')}</strong>
-        <p>{t('查看验证码不会注册新的手机验证器，不会移除手机验证器，也不会自动确认交易', 'No new mobile authenticator is registered by viewing codes, no mobile authenticator is removed, and no trades are confirmed automatically')}</p>
-        <p>{t('完整导入会在本机加密保留验证码密钥、确认密钥、设备标识和已有恢复资料，导入前会明确说明并确认；不会保留原 maFile 中的登录会话令牌或 Cookie', 'Full import retains code and confirmation secrets, device identifiers and existing recovery material encrypted locally, with explicit disclosure and confirmation first; login-session tokens and cookies from the original maFile are not retained')}</p>
-        <p>{t('密钥不包含在普通数据导出或诊断日志中；单独导出的 .maFile 含未加密密钥，请妥善保管，不要当作日志上传或发送给他人', 'Secrets are excluded from ordinary data exports and diagnostic logs; a separately exported .maFile contains unencrypted secrets, so keep it private and never upload it as a log or send it to others')}</p>
-      </div>
+      {snapshot?.storage && <div className="game-status-notice info">
+        <strong>{t('新导入的密钥以明文保存在本机 data 子目录。', 'New imports are saved as plain text in the local data folder. ')}</strong>
+        {t('以当前 Windows 用户运行的程序可读取。请单独离线备份，勿云同步或分享', 'Programs running under your Windows account can read the keys. Keep a separate offline backup. Do not share or cloud-sync these files')}
+      </div>}
+      {snapshot?.legacyUnavailable && <p className="game-status-notice warning" role="status">
+        {t('旧加密库无法读取，原文件已保留。如有缺失账号，点击「导入 .maFile」选择自己的备份并核对账号。没有备份时，请联系 Steam 客服恢复账号',
+          'The old encrypted vault could not be read. The original file is unchanged. For missing accounts, click “Import .maFile” to select your own backup and verify the account. If you have no backup, contact Steam Support for account recovery')}
+      </p>}
+      {snapshot?.legacyPartial && <p className="game-status-notice warning" role="status">
+        {t(`旧库中有 ${snapshot.legacyPartial.skippedEntries} 个令牌不可用，${snapshot.legacyPartial.limitedBackups} 个令牌的备份资料不完整。其余验证码可用，可重新导入自己的 .maFile 备份`,
+          `The old vault has ${snapshot.legacyPartial.skippedEntries} unusable authenticators and ${snapshot.legacyPartial.limitedBackups} incomplete backups. Available codes still work. You can re-import your own .maFile backup`)}
+      </p>}
       {snapshot && !snapshot.secretStorageAvailable && <p className="game-status-notice error" role="alert">{t('本机安全存储不可用，令牌导入和验证码读取已停用', 'Local secure storage is unavailable; authenticator import and code access are disabled')}</p>}
       {snapshot?.usingRecoveryVault && <p className="game-status-notice info" role="status">{t('正在使用独立恢复库。原令牌库未改动，其他账号可逐个导入', 'Using a separate recovery vault. The original is unchanged. Import any other accounts individually')}</p>}
       {snapshot?.readOnly && <p className="game-status-notice warning" role="alert">
         {t(`只读模式。已跳过 ${snapshot.readOnly.skippedEntries} 个不可用令牌，${snapshot.readOnly.limitedBackups} 个令牌的部分备份资料无法读取。其余验证码可用，请保留原文件并核对备份`,
           `Read-only mode. Skipped ${snapshot.readOnly.skippedEntries} unusable authenticators. Backup data was partly unreadable for ${snapshot.readOnly.limitedBackups}. Available codes still work. Keep the original file and check your backup`)}
       </p>}
-      {snapshot?.clockWarning && <p className="game-status-notice info" role="status">{snapshot.clockWarning === 'steam-time-unavailable'
+      {snapshot?.clockWarning && (entries.length > 0 || snapshot.clockWarning === 'steam-time-unavailable') && <p className="game-status-notice info" role="status">{snapshot.clockWarning === 'steam-time-unavailable'
         ? t('Steam 时间同步暂不可用，目前使用本机时钟；若验证码被拒绝，请校准系统时间后重试', 'Steam time synchronization is unavailable, so the local clock is used; if codes are rejected, correct the system clock and try again')
         : t('当前使用本机时钟，可手动同步 Steam 时间以减少时钟偏差', 'Codes use the local clock; synchronize Steam time manually to reduce clock differences')}</p>}
       <div className="game-status-actions">
@@ -226,7 +237,9 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
         <button className="primary" disabled={!active || busy} onClick={() => void perform('restore')}>{t('从 .maFile 恢复到独立库', 'Restore .maFile to a separate vault')}</button>
       </div>}
       {restoreError && <p className="game-status-notice error" role="alert">{steamAuthenticatorError(restoreError, t)}</p>}
-      {notice && active && <p className="game-status-notice success" role="status">{notice === 'imported' ? t('令牌已导入并加密保存在本机', 'Authenticator imported and encrypted locally')
+      {notice && active && <p className="game-status-notice success" role="status">{notice === 'imported-local' ? t('令牌已导入并以明文保存在本机', 'Authenticator imported and saved locally as plain text')
+        : notice === 'imported' ? t('令牌已导入并加密保存在本机', 'Authenticator imported and encrypted locally')
+        : notice === 'removed-list' ? t('已从列表移除令牌，旧加密库和手机验证器不受影响', 'Removed from the list. The old encrypted vault and mobile authenticator are unchanged')
         : notice === 'removed' ? t('已删除工具箱中的本地令牌记录，手机验证器不受影响', 'The local toolbox entry was removed; the mobile authenticator is unchanged')
           : notice === 'exported-codes' ? t('已导出仅验证码备份，不包含交易确认材料或缺失的恢复码', 'A codes-only backup was exported without confirmation material or missing recovery codes')
             : notice === 'exported' ? t('已导出本机保留的令牌资料，不包含登录会话，请单独妥善保管', 'The retained local authenticator material was exported without login sessions; keep it private')
@@ -249,8 +262,13 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
                 <button disabled={busy || !snapshot?.secretStorageAvailable || typeof api.showRecoveryCode !== 'function'} aria-label={t(`在系统窗口查看 ${entry.name} 的已有急救码`, `Show saved recovery code for ${entry.name} in native window`)} onClick={() => void perform('recovery', entry.id)}>{t('急救码', 'Recovery code')}</button>
                 <button className="ghost danger-text" disabled={busy || !!snapshot?.readOnly} aria-label={t(`删除 ${entry.name} 的本地令牌`, `Remove local authenticator for ${entry.name}`)} onClick={() => void perform('remove', entry.id)}>{t('删除', 'Remove')}</button></div></td></tr>
           })}</tbody>
-        </table></div> : !busy && snapshot?.secretStorageAvailable && <div className="game-status-empty"><h3>{t('尚未导入令牌', 'No authenticators imported')}</h3>
+        </table></div> : !busy && snapshot?.secretStorageAvailable && !snapshot.legacyUnavailable && !snapshot.legacyPartial && <div className="game-status-empty"><h3>{t('尚未导入令牌', 'No authenticators imported')}</h3>
           <p>{t('选择你已有的 .maFile，不会自动扫描其它软件或目录', 'Choose an existing .maFile; no other applications or directories are scanned automatically')}</p></div>}
+      <details className="game-status-help">
+        <summary>{t('令牌与备份说明', 'About authenticators and backups')}</summary>
+        <p>{t('查看验证码不会移除手机验证器，也不会自动确认交易。导入时会丢弃登录会话和 Cookie', 'When viewing codes, no mobile authenticator is removed and no trades are confirmed automatically. Login sessions and cookies are discarded on import')}</p>
+        <p>{t('密钥不包含在普通数据导出或诊断日志中。单独导出的 .maFile 含未加密密钥，请妥善保管', 'Secrets are excluded from ordinary data exports and diagnostic logs. An exported .maFile contains unencrypted secrets. Keep it private')}</p>
+      </details>
     </section>
     {tab === 'confirmations' && <div role="tabpanel" id="steam-authenticator-confirmations-panel" aria-labelledby="steam-authenticator-confirmations-tab">
       <SteamAuthenticatorConfirmationsPanel api={confirmationsApi} entries={metadata} selectedSteamId={selectedSteamId} visible={visible && pageActive} />

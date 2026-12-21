@@ -24,7 +24,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-const reject = (file: string, directory = data) => expect(assertStorageExportPath(file, directory)).rejects
+const reject = (file: string, directory = data, local?: string) => expect(assertStorageExportPath(file, directory, local)).rejects
   .toMatchObject({ name: 'DomainError', code: 'INVALID_EXPORT_PATH' })
 
 describe('storage export destination', () => {
@@ -60,6 +60,38 @@ describe('storage export destination', () => {
     await link(vault, file)
     await reject(file)
     expect(await readFile(vault, 'utf8')).toBe('synthetic fixture')
+  })
+
+  it('allows ordinary backups before the local vault exists without creating its directory', async () => {
+    const local = join(root, 'local', 'data', 'authenticators')
+    const file = join(backup, 'new.sqlite3')
+    await expect(assertStorageExportPath(file, data, local)).resolves.toBeUndefined()
+    await expect(realpath(join(root, 'local'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await reject(file, data, 'relative')
+    await reject(vault, data, local)
+    const parent = dirname(local), alias = join(backup, 'redirect')
+    await mkdir(parent, { recursive: true })
+    await symlink(parent, alias, 'junction')
+    await reject(join(alias, basename(local)), data, local)
+  })
+
+  it('protects the local vault and new siblings via direct paths, aliases and hard links', async () => {
+    const local = join(root, 'local', 'data', 'authenticators')
+    const file = join(local, 'authenticators.local.json')
+    const alias = join(backup, 'redirect'), hardLink = join(backup, 'link.sqlite3')
+    await mkdir(local, { recursive: true })
+    await writeFile(file, 'synthetic local fixture')
+    await symlink(local, alias, 'junction')
+    for (const directory of [local, alias]) {
+      await reject(join(directory, basename(file)), data, local)
+      await reject(join(directory, 'new.sqlite3'), data, local)
+    }
+    await reject(join(local, 'new.sqlite3'), data, alias)
+    await reject(join(dirname(local), 'AUTHENTICATORS', 'new.sqlite3'), data, local)
+    await link(file, hardLink)
+    await reject(hardLink, data, local)
+    await expect(assertStorageExportPath(join(backup, 'new.sqlite3'), data, local)).resolves.toBeUndefined()
+    expect(await readFile(file, 'utf8')).toBe('synthetic local fixture')
   })
 
   it('rejects symlink entries including dangling ones', async () => {

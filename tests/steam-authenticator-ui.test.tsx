@@ -232,6 +232,70 @@ describe('local Steam authenticator panel', () => {
     expect(nodes(f.root()).filter(node => node.type === 'input' && node.props.type === 'file')).toHaveLength(0)
   })
 
+  it.each(['zh-CN', 'en'] as const)('keeps normal .maFile import available when the old encrypted vault is unreadable in %s', async language => {
+    const en = language === 'en'
+    const initial: SteamAuthenticatorSnapshot = { ...base, storage: 'local', legacyUnavailable: true, entries: [] }
+    const f = await fixture({ language, initial })
+    const label = en ? 'Import .maFile' : '导入 .maFile'
+    const content = text(f.root())
+    expect(content).toContain(en ? 'The original file is unchanged' : '原文件已保留')
+    expect(content).toContain(en ? 'Steam Support' : 'Steam 客服')
+    expect(content).toContain(en ? 'plain text' : '明文')
+    expect(content).toContain(en ? 'Windows account' : 'Windows 用户')
+    expect(content).toContain(en ? 'cloud-sync' : '云同步')
+    expect(content).toContain(en ? 'offline backup' : '离线备份')
+    expect(content).not.toContain(en ? 'Restore .maFile to a separate vault' : '从 .maFile 恢复到独立库')
+    expect(content).not.toContain(en ? 'No authenticators imported' : '尚未导入令牌')
+    expect(f.button(label).disabled).toBe(false)
+    f.api.importFile.mockResolvedValueOnce(null)
+    await f.click(label)
+    expect(f.api.importFile).toHaveBeenCalledExactlyOnceWith()
+    expect(f.button(label).disabled).toBe(false)
+    expect(nodes(f.root()).some(node => node.props.className === 'game-status-notice success')).toBe(false)
+    f.api.importFile.mockResolvedValueOnce({ ...initial, entries: base.entries })
+    await f.click(label)
+    expect(f.api.importFile).toHaveBeenNthCalledWith(2)
+    expect(text(f.root())).toContain('ABCDE')
+    expect(text(f.root())).toContain(en ? 'saved locally as plain text' : '已导入并以明文保存在本机')
+    expect(text(f.root())).not.toContain(en ? 'encrypted locally' : '加密保存在本机')
+    expect(text(f.root())).toContain(en ? 'missing accounts' : '缺失账号')
+  })
+
+  it('keeps codes and import usable for a partially readable legacy vault without claiming deletion of the original', async () => {
+    const f = await fixture({ initial: { ...base, storage: 'legacy', legacyPartial: { skippedEntries: 2, limitedBackups: 1 } } })
+    expect(text(f.root())).toContain('Importing leaves the original vault intact')
+    expect(text(f.root())).toContain('2 unusable authenticators')
+    expect(text(f.root())).toContain('ABCDE')
+    expect(f.button('Import .maFile').disabled).toBe(false)
+    f.api.importFile.mockResolvedValueOnce(null)
+    await f.click('Import .maFile')
+    expect(f.api.importFile).toHaveBeenCalledExactlyOnceWith()
+    f.api.remove.mockResolvedValueOnce({ ...base, storage: 'local', entries: [] })
+    await f.click('Remove local authenticator for Primary guard')
+    expect(text(f.root())).toContain('The old encrypted vault and mobile authenticator are unchanged')
+    expect(text(f.root())).not.toContain('ABCDE')
+  })
+
+  it.each([
+    ['LOCAL_PERMISSIONS', 'folder permissions'],
+    ['LOCAL_INVALID', 'original was not overwritten'],
+    ['LOCAL_MISSING', 'Restore the original']
+  ])('clears stale codes on %s, permits refresh and never offers to replace local data', async (suffix, message) => {
+    const initial: SteamAuthenticatorSnapshot = { ...base, storage: 'local' }
+    const f = await fixture({ initial })
+    f.api.importFile.mockRejectedValueOnce({ code: `AUTHENTICATOR_${suffix}`, message: 'private-diagnostic' })
+    await f.click('Import .maFile')
+    expect(text(f.root())).toContain(message)
+    expect(text(f.root())).not.toContain('private-diagnostic')
+    expect(text(f.root())).not.toContain('ABCDE')
+    expect(text(f.root())).not.toContain('Restore .maFile to a separate vault')
+    expect(f.button('Import .maFile').disabled).toBe(true)
+    expect(f.button('Refresh codes').disabled).toBe(false)
+    await f.click('Refresh codes')
+    expect(text(f.root())).toContain('ABCDE')
+    expect(f.button('Import .maFile').disabled).toBe(false)
+  })
+
   it('does not claim an import succeeded when the native file picker or replacement is cancelled', async () => {
     const f = await fixture()
     f.api.importFile.mockResolvedValueOnce(null)
@@ -491,6 +555,7 @@ describe('authenticator UI time and error formatting', () => {
 
   it.each(['ENCRYPTED_UNSUPPORTED', 'SECRET_INVALID', 'NAME_INVALID', 'IDENTITY_INVALID', 'JSON_INVALID', 'FILE_INVALID',
     'FILE_TOO_LARGE', 'PATH_INVALID', 'FILE_UNAVAILABLE', 'FILE_CHANGED', 'STORAGE_UNAVAILABLE', 'STORAGE_FAILED',
+    'LOCAL_PERMISSIONS', 'LOCAL_INVALID', 'LOCAL_MISSING',
     'VAULT_INVALID', 'VAULT_DECRYPT_FAILED', 'VAULT_READ_ONLY', 'VAULT_NO_USABLE_ENTRIES', 'BACKUP_INVALID',
     'VAULT_CHANGED', 'VAULT_FULL', 'IMPORT_EXPIRED', 'REPLACE_REQUIRED', 'ENTRY_NOT_FOUND',
     'TIME_INVALID', 'TIME_UNAVAILABLE', 'CLIPBOARD_FAILED', 'BUSY'])('translates stable AUTHENTICATOR_%s without echoing the code', suffix => {
