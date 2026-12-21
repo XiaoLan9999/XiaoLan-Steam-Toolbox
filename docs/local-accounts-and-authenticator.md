@@ -7,13 +7,13 @@ It reads remembered account labels from the registered Steam installation's
 `config/loginusers.vdf`, including both modern `AutoLogin` and older selectors.
 It does not extract passwords, login tokens, SSFN files or mobile secrets.
 
-From 0.18.4, double-clicking an account or using Switch starts a forced client
-switch without another confirmation dialog. The toolbox first retires its own
-presence sessions, then terminates only the selected installation's verified
-Steam process and descendant steamwebhelper processes. It does not terminate
-game processes or Steam services. This can disconnect games and discard unsaved
-client state. Imports, ambiguous processes and unconfirmed exits still block
-configuration writes. Screenshot imports leave the client running.
+Double-clicking an account or using Switch starts the switch immediately.
+Both Switch and Add account ask the verified Steam client to exit with
+`-shutdown` if it is running. The toolbox waits up to 15 seconds for Steam
+and its web helpers to close. It never forces these processes to stop.
+If exit cannot be confirmed, the toolbox leaves the account selectors
+unchanged. Close Steam manually and try again. Save your game first because
+closing Steam can disconnect it. Screenshot imports leave the client running.
 
 After exit, it re-reads Steam's shutdown saves and changes only startup selectors:
 `AutoLogin`, `MostRecent`, the selected user's `AllowAutoLogin`, registry
