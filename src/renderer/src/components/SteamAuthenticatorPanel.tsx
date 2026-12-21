@@ -207,8 +207,8 @@ export function SteamAuthenticatorPanel({ api, confirmationsApi, enrollmentApi, 
         {snapshot?.storage === 'legacy' && <p>{t('当前显示旧加密库中的令牌。导入时会保留旧库原件', 'Showing authenticators from the old encrypted vault. Importing leaves the original vault intact')}</p>}</div>
         {snapshot && <span className="game-status-badge">{snapshot.timeSource === 'steam' ? t('Steam 时间', 'Steam time') : t('本机时间', 'Local time')}</span>}</div>
       {snapshot?.storage && <div className="game-status-notice info">
-        <strong>{t('新导入的密钥以明文保存在本机 data 子目录。', 'New imports are saved as plain text in the local data folder. ')}</strong>
-        {t('以当前 Windows 用户运行的程序可读取。请单独离线备份，勿云同步或分享', 'Programs running under your Windows account can read the keys. Keep a separate offline backup. Do not share or cloud-sync these files')}
+        <strong>{t('新导入的密钥以明文保存在本机 data 子目录', 'New imports are saved as plain text in the local data folder')}</strong>
+        <p>{t('以当前 Windows 用户运行的程序可读取。请单独离线备份，勿云同步或分享', 'Programs running under your Windows account can read the keys. Keep a separate offline backup. Do not share or cloud-sync these files')}</p>
       </div>}
       {snapshot?.legacyUnavailable && <p className="game-status-notice warning" role="status">
         {t('旧加密库无法读取，原文件已保留。如有缺失账号，点击「导入 .maFile」选择自己的备份并核对账号。没有备份时，请联系 Steam 客服恢复账号',

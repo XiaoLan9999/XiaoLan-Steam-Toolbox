@@ -128,6 +128,11 @@ describe('per-user plaintext authenticator storage with synthetic data', () => {
     expect(await readFile(f.vaultPath)).toEqual(original)
     expect(await readFile(input)).toEqual(source)
     expect(f.encrypt).not.toHaveBeenCalled()
+    expect(decrypt).toHaveBeenCalledTimes(1)
+    f.time.value += 60_000
+    expect((await f.local.state()).entries).toHaveLength(1)
+    expect(decrypt).toHaveBeenCalledTimes(2)
+    f.time.value = 0
     decrypt.mockClear()
     f.available.value = false
     expect(await f.restart().state()).toEqual(snapshot)

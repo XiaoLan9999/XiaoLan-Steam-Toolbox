@@ -371,6 +371,7 @@ export class SteamAuthenticatorService {
   private tail: Promise<unknown> = Promise.resolve()
   private pending: { preview: SteamAuthenticatorImportPreview; candidate: ParsedAuthenticator; proof: FileProof | null; legacyProof?: FileProof | null; expires: number; recover: boolean } | null = null
   private hasLocalFile = false
+  private failedLegacyRead?: { hash: string; retryAt: number }
   private usingRecoveryVault = false
   private calibrated: { offsetMs: number; wall: number; monotonic: number } | null = null
   private syncFailed = false
@@ -413,6 +414,10 @@ export class SteamAuthenticatorService {
   }
   private decodeVault(path: string, file: { bytes: Buffer; proof: FileProof }, recovered: boolean): LoadedVault {
     try {
+      // Refresh, import preview and confirmation can run back-to-back. Cache only
+      // a failed ciphertext fingerprint, never the decrypted data. A changed
+      // file or a new process can retry immediately.
+      if (this.failedLegacyRead?.hash === file.proof.hash && this.monotonic() < this.failedLegacyRead.retryAt) throw fail('VAULT_DECRYPT_FAILED')
       const envelope = strictJson(decode(file.bytes))
       if (!record(envelope) || !exactKeys(envelope, ['schema', 'ciphertext']) || !(envelope.schema instanceof JsonNumber) || !['1', '2'].includes(envelope.schema.source)
         || typeof envelope.ciphertext !== 'string') throw fail('VAULT_INVALID')
@@ -420,8 +425,12 @@ export class SteamAuthenticatorService {
       if (!encrypted.length || encrypted.toString('base64') !== envelope.ciphertext) throw fail('VAULT_INVALID')
       let plain: string
       try { plain = this.options.cipher.decrypt(encrypted) }
-      catch { throw fail('VAULT_DECRYPT_FAILED') }
+      catch {
+        if (this.options.localDirectory !== undefined) this.failedLegacyRead = { hash: file.proof.hash, retryAt: this.monotonic() + 60_000 }
+        throw fail('VAULT_DECRYPT_FAILED')
+      }
       finally { encrypted.fill(0) }
+      this.failedLegacyRead = undefined
       if (typeof plain !== 'string' || Buffer.byteLength(plain) > MAX_VAULT_BYTES) throw fail('VAULT_INVALID')
       const vault = strictJson(plain)
       const fields = recovered ? ['schema', 'entries', 'purpose'] : ['schema', 'entries']
