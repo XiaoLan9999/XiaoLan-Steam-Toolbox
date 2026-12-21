@@ -61,9 +61,9 @@ window.exercise = async () => {
     async queueLibraryScreenshots(input) { requests.push(input); return queueGate.promise }
   }
   const root = createRoot(document.getElementById('root'))
-  const render = (queueAppId = null, language = 'en') => act(async () => root.render(
+  const render = (queueAppId = null, language = 'en', targetUserId = '100') => act(async () => root.render(
     <I18nProvider language={language}><div className="screenshot-tools">
-      <ScreenshotLibraryPanel catalog={catalog} initialUserId="100" targetUserId="100" queueAppId={queueAppId}
+      <ScreenshotLibraryPanel catalog={catalog} initialUserId="100" targetUserId={targetUserId} queueAppId={queueAppId}
         onClose={() => closed++} onQueued={(images, appId) => { delivered = { images, appId } }} />
     </div></I18nProvider>))
   const query = selector => document.querySelector(selector)
@@ -89,6 +89,11 @@ window.exercise = async () => {
   await change(source(), '200')
   await act(async () => stale.resolve(page([item('stale', '20')])))
   check(box('one') && !box('stale') && visible('Import to · Player A · 100') && visible('switch back'), 'Old account responses must not overwrite the new source or target')
+  await render(null, 'en', '')
+  check(box('one').disabled && visible('Choose an account first'), 'Unselected local destination must remain explicit')
+  await render(null, 'en', null)
+  check(!box('one').disabled && visible('Import to · Current Steam session') && source().value === '200', 'The Steam session needs no local account selection')
+  await render()
   check(!query('[src^="http"]') && query('[aria-label="Preview three.jpg"]').disabled, 'Block remote thumbnails')
   check(previews.length === 0, 'Browsing must not request full previews')
   const thumb = query('[aria-label="Preview one.jpg"]')

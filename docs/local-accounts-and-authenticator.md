@@ -13,7 +13,7 @@ presence sessions, then terminates only the selected installation's verified
 Steam process and descendant steamwebhelper processes. It does not terminate
 game processes or Steam services. This can disconnect games and discard unsaved
 client state. Imports, ambiguous processes and unconfirmed exits still block
-configuration writes; screenshot restart behavior remains separate and normal.
+configuration writes. Screenshot imports leave the client running.
 
 After exit, it re-reads Steam's shutdown saves and changes only startup selectors:
 `AutoLogin`, `MostRecent`, the selected user's `AllowAutoLogin`, registry

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
+import { DomainError } from '../src/shared/domain'
 import { SteamScreenshotService, type ScreenshotImageAdapter } from '../src/main/steam-screenshots'
 import { ScreenshotLiveImport, screenshotLiveUncertainDigests, type ScreenshotApiResult } from '../src/main/screenshot-live-import'
 import type { ScreenshotPrepareInput, ScreenshotImportPhase } from '../src/shared/steam-screenshots'
@@ -43,7 +44,7 @@ async function fixture(count = 1) {
   for (let index = 0; index < count; index++) { const source = path.join(root, `source-${index}.png`); await fs.writeFile(source, png(index)); sources.push(source) }
   const images = await service.addImages(sources)
   const input: ScreenshotPrepareInput = { steamPath, userId: USER, appId: APP, imageIds: images.map(image => image.id), jpegQuality: 95, resizeLargeImages: true }
-  const context: ScreenshotApiContext = { steamExe: path.join(steamPath, 'steam.exe'), clientDll: path.join(steamPath, 'steamclient64.dll'), clientSha256: 'a'.repeat(64), steamPid: 1234, steamStartTicks: '638964000000000001', steamId: (76561197960265728n + BigInt(USER)).toString(), appId: Number(APP), ownerPid: 5678, ownerStartTicks: '638964000000000002' }
+  const context: ScreenshotApiContext = { steamExe: path.join(steamPath, 'steam.exe'), clientDll: path.join(steamPath, 'steamclient64.dll'), clientSha256: 'a'.repeat(64), steamPid: 1234, steamStartTicks: '638964000000000001', appId: Number(APP), ownerPid: 5678, ownerStartTicks: '638964000000000002' }
   const answers: ScreenshotApiResult[] = []
   let submitted = 0
   const host = {
@@ -59,8 +60,9 @@ async function fixture(count = 1) {
   const phases: ScreenshotImportPhase[] = []
   const operation = new ScreenshotLiveImport({ service, directory, createHost: () => host, discoverContext, progress: phase => phases.push(phase) })
   const ledgers = async () => {
-    const names = await fs.readdir(directory)
-    return Promise.all(names.map(async name => ({ path: path.join(directory, name, 'ledger.json'), value: JSON.parse(await fs.readFile(path.join(directory, name, 'ledger.json'), 'utf8')) })))
+    const store = path.join(directory, 'current-session')
+    const names = await fs.readdir(store)
+    return Promise.all(names.map(async name => ({ path: path.join(store, name, 'ledger.json'), value: JSON.parse(await fs.readFile(path.join(store, name, 'ledger.json'), 'utf8')) })))
   }
   return { root, steamPath, directory, base, screenshots, vdf, service, imageAdapter, sources, images, input, operation, host, answers, discoverContext, phases, ledgers }
 }
@@ -74,13 +76,15 @@ afterEach(async () => {
 })
 
 describe('Steam API screenshot staging and confirmation', () => {
-  it('stages converted JPEGs outside Steam and only trusts a confirmed callback plus a new matching file', async () => {
+  it('stages converted JPEGs outside Steam and uses the client callback without claiming a path for an inferred user', async () => {
     const f = await fixture(2)
     const sourceBefore = await fs.readFile(f.sources[0]!)
     const result = await f.operation.prepare(f.input)
     expect(result).toMatchObject({ method: 'steam-api', imported: 2, backupPath: null, completedImageIds: f.input.imageIds })
     expect(result?.outcomes?.map(row => row.status)).toEqual(['confirmed', 'confirmed'])
-    expect(result?.files).toHaveLength(2)
+    expect(result?.files).toEqual([])
+    expect(result?.vdfPath).toBe('')
+    expect(f.discoverContext).toHaveBeenCalledWith(f.steamPath, '', APP)
     expect(await fs.readFile(f.vdf, 'utf8')).toBe(ORIGINAL)
     expect(await fs.readFile(f.sources[0]!)).toEqual(sourceBefore)
     expect(f.service.getImages()).toEqual([])
@@ -135,6 +139,32 @@ describe('Steam API screenshot staging and confirmation', () => {
     expect(f.operation.hasClientWork()).toBe(true)
   })
 
+  it.each(['discover', 'start'])('preserves an unrelated running game error from %s and keeps the queue', async phase => {
+    const f = await fixture()
+    const reason = new DomainError('SCREENSHOT_OTHER_GAME_RUNNING', 'different game')
+    if (phase === 'discover') f.discoverContext.mockRejectedValue(reason)
+    else f.host.start.mockRejectedValue(reason)
+    await expect(f.operation.prepare(f.input)).rejects.toBe(reason)
+    expect(f.host.shutdown).toHaveBeenCalledTimes(phase === 'start' ? 1 : 0)
+    expect(f.host.add).not.toHaveBeenCalled()
+    expect(f.service.getImages()).toHaveLength(1)
+  })
+
+  it('reads old user-specific ledgers without assigning new session submissions to those users', async () => {
+    const f = await fixture()
+    f.answers.push({ status: 'uncertain', mayHaveSubmitted: true, code: 'CALLBACK_TIMEOUT' })
+    await f.operation.prepare(f.input)
+    const ledger = (await f.ledgers())[0]!
+    const before = path.join(f.directory, ledger.value.id)
+    const old = { ...ledger.value, version: 1, userId: USER }
+    delete old.target
+    await fs.rename(path.dirname(ledger.path), before)
+    await fs.writeFile(path.join(before, 'ledger.json'), JSON.stringify(old))
+    expect((await screenshotLiveUncertainDigests(f.directory, USER, APP)).size).toBe(1)
+    expect((await screenshotLiveUncertainDigests(f.directory, '', APP)).size).toBe(1)
+    expect((await screenshotLiveUncertainDigests(f.directory, '999', APP)).size).toBe(0)
+  })
+
   it('declines context mismatch before creating a helper or transaction', async () => {
     const f = await fixture(); f.discoverContext.mockRejectedValue(new Error('Fixture account mismatch'))
     expect(await f.operation.prepare(f.input)).toBeNull()
@@ -148,9 +178,9 @@ describe('Steam API screenshot staging and confirmation', () => {
       .mockRejectedValueOnce(new Error('Fixture second conversion failure'))
     await expect(f.operation.prepare(f.input)).rejects.toThrow('Fixture second conversion failure')
     expect(f.host.start).not.toHaveBeenCalled()
-    const transactions = await fs.readdir(f.directory)
+    const transactions = await fs.readdir(path.join(f.directory, 'current-session'))
     expect(transactions).toHaveLength(1)
-    expect(await fs.readdir(path.join(f.directory, transactions[0]!))).toEqual([])
+    expect(await fs.readdir(path.join(f.directory, 'current-session', transactions[0]!))).toEqual([])
   })
 })
 
@@ -181,12 +211,24 @@ describe('per-image outcomes and durable duplicate prevention', () => {
     expect(f.host.add).toHaveBeenCalledTimes(2)
   })
 
-  it('treats an accepted callback without a new matching JPEG as uncertain', async () => {
+  it('uses a correlated success even when no local user is listed and no JPEG can be probed', async () => {
     const f = await fixture()
-    await fs.writeFile(path.join(f.screenshots, 'old-with-same-hash.jpg'), jpeg())
+    await fs.writeFile(path.join(f.steamPath, 'steam.exe'), 'synthetic installation')
+    await fs.rename(path.join(f.steamPath, 'userdata'), path.join(f.root, 'unmounted'))
+    await f.service.refresh()
+    expect(f.service.getCatalog().users).toEqual([])
     f.host.add.mockResolvedValue({ status: 'confirmed', mayHaveSubmitted: true, handle: 1, result: 1 })
     const result = await f.operation.prepare(f.input)
-    expect(result).toMatchObject({ imported: 0, outcomes: [{ status: 'uncertain', code: 'LIVE_FILE_UNCONFIRMED' }] })
+    expect(result).toMatchObject({ imported: 1, outcomes: [{ status: 'confirmed' }] })
+    expect(f.service.getImages()).toEqual([])
+    expect((await f.ledgers())[0]!.value).not.toHaveProperty('userId')
+  })
+
+  it.each([{ result: 2 }, { handle: 0 }, { handle: -1 }, { handle: 0x100000000 }, { mayHaveSubmitted: false }])('keeps ambiguous callback %j pending', async override => {
+    const f = await fixture()
+    f.host.add.mockResolvedValue({ status: 'confirmed', mayHaveSubmitted: true, handle: 1, result: 1, ...override })
+    const result = await f.operation.prepare(f.input)
+    expect(result).toMatchObject({ imported: 0, outcomes: [{ status: 'uncertain', code: 'LIVE_RESULT_UNCONFIRMED' }] })
     expect(f.service.getImages()[0]?.importStatus).toBe('uncertain')
   })
 
@@ -211,7 +253,7 @@ describe('per-image outcomes and durable duplicate prevention', () => {
     expect(f.service.getImages()[0]?.importStatus).toBe('uncertain')
   })
 
-  it('recovers a crash-time submitting record and keeps blocks scoped to account and game', async () => {
+  it('recovers crash-time submissions without assigning them to an inferred account', async () => {
     const f = await fixture(); f.answers.push({ status: 'uncertain', mayHaveSubmitted: true, code: 'CALLBACK_TIMEOUT' })
     await f.operation.prepare(f.input)
     const ledger = (await f.ledgers())[0]!
@@ -222,7 +264,8 @@ describe('per-image outcomes and durable duplicate prevention', () => {
     const selected = await restarted.addImages(f.sources)
     await expect(restarted.prepare({ ...f.input, imageIds: selected.map(image => image.id) })).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNCERTAIN' })
     expect((await screenshotLiveUncertainDigests(f.directory, USER, APP)).size).toBe(1)
-    expect(await screenshotLiveUncertainDigests(f.directory, '999', APP)).toEqual(new Set())
+    expect((await screenshotLiveUncertainDigests(f.directory, '999', APP)).size).toBe(1)
+    expect((await screenshotLiveUncertainDigests(f.directory, '', APP)).size).toBe(1)
     expect(await screenshotLiveUncertainDigests(f.directory, USER, '570')).toEqual(new Set())
   })
 

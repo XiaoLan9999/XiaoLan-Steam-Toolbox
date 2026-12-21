@@ -12,7 +12,7 @@ const ROOT = 'D:\\Steam'
 const EXE = `${ROOT}\\steam.exe`
 const DLL = `${ROOT}\\steamclient64.dll`
 const CONTEXT: ScreenshotApiContext = { steamExe: EXE, clientDll: DLL, clientSha256: HASH, steamPid: 1234, steamStartTicks: '638964000000000001',
-  steamId: '76561198000000001', appId: 730, ownerPid: 5678, ownerStartTicks: '638964000000000002' }
+  appId: 730, ownerPid: 5678, ownerStartTicks: '638964000000000002' }
 const cleanups: Array<() => Promise<void>> = []
 const directories: string[] = []
 
@@ -55,7 +55,7 @@ describe('screenshot API context discovery without stale ActiveProcess identity'
     await expect(f.discover()).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
   })
 
-  it('uses the unique actual client process and derives expected account from the selected userdata', async () => {
+  it('uses the actual client process without requesting a local account', async () => {
     const f = discoveryFixture()
     expect(await f.discover()).toEqual(CONTEXT)
     const args = vi.mocked(f.deps.execute).mock.calls[0]!
@@ -63,18 +63,35 @@ describe('screenshot API context discovery without stale ActiveProcess identity'
     const encoded = args[1].at(-1)!
     const script = Buffer.from(encoded, 'base64').toString('utf16le')
     expect(script).toContain('Get-Process -Name steam')
+    expect(script).toContain('SessionId -eq $owner.SessionId')
+    expect(script).toContain('$image=$steam.Path')
     expect(script).toContain('Get-CimInstance Win32_Process')
-    expect(script).not.toMatch(/ActiveProcess|ActiveUser|SteamAPI|Set-ItemProperty/)
+    expect(script).not.toMatch(/ActiveProcess|ActiveUser|SteamAPI|Set-ItemProperty|AutoLoginUser|Get-ItemProperty/)
   })
 
-  it('supports the complete uint32 account-ID range and canonical numeric App IDs', async () => {
+  it.each(['', '0', '039734273', '4294967296', 'ignored'])('ignores local account hint %j for Steam-routed screenshots', async hint => {
     const f = discoveryFixture()
-    expect((await f.discover(ROOT, '4294967295', 730)).steamId).toBe(String(76_561_197_960_265_728n + 0xffffffffn))
+    expect(await f.discover(ROOT, hint, 730)).toEqual(CONTEXT)
   })
 
   it.each([
-    ['Steam', '39734273', '730'], ['D:\\Steam\0bad', '39734273', '730'], [ROOT, '0', '730'], [ROOT, '039734273', '730'],
-    [ROOT, '4294967296', '730'], [ROOT, '39734273', '0'], [ROOT, '39734273', '480'], [ROOT, '39734273', '0730'],
+    { runningAppId: 730 }, { runningAppIds: [730] }, { runningAppId: 730, runningAppIds: [730, 0, 730] }
+  ])('accepts the running target game without launching another app %#', async changes => {
+    const f = discoveryFixture(); f.setState({ ...f.snapshot(), ...changes })
+    expect(await f.discover(ROOT, '', 730)).toEqual(CONTEXT)
+  })
+
+  it.each([
+    { runningAppId: 1329410 }, { runningAppIds: [1329410] }, { runningAppId: 730, runningAppIds: [730, 1329410] }
+  ])('distinguishes another active game before opening a worker %#', async changes => {
+    const f = discoveryFixture(); f.setState({ ...f.snapshot(), ...changes })
+    await expect(f.discover()).rejects.toMatchObject({ code: 'SCREENSHOT_OTHER_GAME_RUNNING' })
+    expect(f.deps.readFile).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Steam', '39734273', '730'], ['D:\\Steam\0bad', '39734273', '730'],
+    [ROOT, '39734273', '0'], [ROOT, '39734273', '480'], [ROOT, '39734273', '0730'],
     [ROOT, '39734273', '1e3'], [ROOT, '39734273', '16777216']
   ])('rejects malformed or unsupported context input %j/%j/%j', async (root, user, app) => {
     const f = discoveryFixture()
@@ -84,9 +101,10 @@ describe('screenshot API context discovery without stale ActiveProcess identity'
 
   it.each([
     { steamPid: 0 }, { steamPid: 5678 }, { steamStartTicks: '' }, { ownerStartTicks: 'invalid' }, { ownerPid: 123 },
-    { steamExe: 'D:\\Other\\steam.exe' }, { registryExe: 'D:\\Other\\steam.exe' }, { runningAppId: 730 }, { runningAppIds: [1329410] },
+    { steamExe: 'D:\\Other\\steam.exe' }, { registryExe: 'D:\\Other\\steam.exe' }, { runningAppId: '730' }, { runningAppIds: ['730'] },
+    { runningAppId: -1 }, { runningAppId: 730.5 }, { runningAppIds: [2 ** 32] }, { runningAppIds: [730, true] },
     { runningAppIds: [null] }, { runningAppIds: Array.from({ length: 4097 }, () => 0) }
-  ])('fails closed for wrong identity, path or a running game %#', async changes => {
+  ])('fails closed for wrong client, path or malformed activity %#', async changes => {
     const f = discoveryFixture(); f.setState({ ...f.snapshot(), ...changes })
     await expect(f.discover()).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
   })
@@ -135,7 +153,7 @@ class Child extends EventEmitter {
     })
   }
   reply(value: object) { this.stdout.write(JSON.stringify(value) + '\n') }
-  ready(changes: object = {}) { this.reply({ v: 1, op: 'ready', steamId: CONTEXT.steamId, appId: CONTEXT.appId, protocol: 1, screenshotsVersion: 'STEAMSCREENSHOTS_INTERFACE_VERSION003', getter: 'generic12', ...changes }) }
+  ready(changes: object = {}) { this.reply({ v: 1, op: 'ready', destination: 'steam-client', appId: CONTEXT.appId, protocol: 2, screenshotsVersion: 'STEAMSCREENSHOTS_INTERFACE_VERSION003', getter: 'generic12', ...changes }) }
   confirmed(request: Record<string, unknown>, handle = 7) {
     this.reply({ v: 1, op: 'submitting', requestId: request.requestId })
     this.reply({ v: 1, op: 'submitted', requestId: request.requestId, handle })
@@ -168,12 +186,12 @@ describe('persistent screenshot API worker broker', () => {
     await expect(f.host.add(f.image)).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
     expect(f.children[0]!.commands.some(command => command.op === 'add')).toBe(false)
   })
-  it('passes only the nine pinned context arguments and imports multiple images through one worker', async () => {
+  it('passes only eight client and app arguments with no target account, reusing one worker', async () => {
     const f = await fixture(); expect(f.host.hasClientWork()).toBe(false)
     const starting = f.host.start(CONTEXT, f.stage)
     expect(f.host.hasClientWork()).toBe(true)
     await starting
-    expect(f.spawn).toHaveBeenCalledExactlyOnceWith(f.worker, [DLL, HASH, '1234', CONTEXT.steamStartTicks, '730', CONTEXT.steamId, '5678', CONTEXT.ownerStartTicks, f.stage])
+    expect(f.spawn).toHaveBeenCalledExactlyOnceWith(f.worker, [DLL, HASH, '1234', CONTEXT.steamStartTicks, '730', '5678', CONTEXT.ownerStartTicks, f.stage])
     const child = f.children[0]!; child.onAdd = request => child.confirmed(request)
     expect(await f.host.add(f.image)).toEqual({ status: 'confirmed', mayHaveSubmitted: true, handle: 7, result: 1 })
     expect(await f.host.add(f.image)).toMatchObject({ status: 'confirmed' })
@@ -184,10 +202,21 @@ describe('persistent screenshot API worker broker', () => {
     expect(child.killed).toBe(0)
   })
 
-  it.each([{ steamId: '76561198000000002' }, { appId: 4000 }, { protocol: 2 }, { screenshotsVersion: 'unsupported' }, { getter: 'internal' }])('rejects a mismatched ready identity/ABI %# before any add', async changes => {
+  it.each([{ destination: 'local-user' }, { appId: 4000 }, { protocol: 1 }, { screenshotsVersion: 'unsupported' }, { getter: 'internal' }])('rejects a mismatched ready destination/ABI %# before any add', async changes => {
     const f = await fixture()
     f.spawn.mockImplementationOnce(() => { const child = new Child(); f.children.push(child); queueMicrotask(() => child.ready(changes)); return child as unknown as ChildProcessWithoutNullStreams })
     await expect(f.host.start(CONTEXT, f.stage)).rejects.toMatchObject({ code: 'SCREENSHOT_LIVE_UNAVAILABLE' })
+    expect(f.children[0]!.commands.some(command => command.op === 'add')).toBe(false)
+  })
+
+  it('propagates a different game starting after discovery and before worker readiness', async () => {
+    const f = await fixture()
+    f.spawn.mockImplementationOnce(() => {
+      const child = new Child(); f.children.push(child)
+      queueMicrotask(() => child.reply({ v: 1, op: 'error', code: 'GAME_ACTIVE' }))
+      return child as unknown as ChildProcessWithoutNullStreams
+    })
+    await expect(f.host.start(CONTEXT, f.stage)).rejects.toMatchObject({ code: 'SCREENSHOT_OTHER_GAME_RUNNING' })
     expect(f.children[0]!.commands.some(command => command.op === 'add')).toBe(false)
   })
 
@@ -198,10 +227,10 @@ describe('persistent screenshot API worker broker', () => {
     expect(f.children[0]!.commands.filter(command => command.op === 'add')).toHaveLength(0)
   })
 
-  it('accepts explicit pre-call rejection without claiming the image was submitted', async () => {
+  it.each(['GAME_ACTIVE', 'SESSION_CHANGED', 'NOT_LOGGED_ON', 'IMAGE_CHANGED'])('preserves %s as a definite pre-call rejection', async code => {
     const f = await fixture(); await f.host.start(CONTEXT, f.stage)
-    const child = f.children[0]!; child.onAdd = request => child.reply({ v: 1, op: 'result', requestId: request.requestId, status: 'rejected', mayHaveSubmitted: false, code: 'IMAGE_CHANGED' })
-    expect(await f.host.add(f.image)).toEqual({ status: 'rejected', mayHaveSubmitted: false, code: 'IMAGE_CHANGED' })
+    const child = f.children[0]!; child.onAdd = request => child.reply({ v: 1, op: 'result', requestId: request.requestId, status: 'rejected', mayHaveSubmitted: false, code })
+    expect(await f.host.add(f.image)).toEqual({ status: 'rejected', mayHaveSubmitted: false, code })
   })
 
   it('preserves an INVALID_SCREENSHOT_HANDLE without inventing a successful callback', async () => {

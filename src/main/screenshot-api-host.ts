@@ -10,19 +10,19 @@ import { steamCompatibilityArguments, type SteamCompatibilityResolver } from './
 import type { SteamCompatibilityLaunchProfile } from '../shared/steam-compatibility'
 
 const CLIENT_HASH = '253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc'
-const STEAM_ID_BASE = 76_561_197_960_265_728n
 const MAX_FRAME = 16 * 1024
 const MAX_NOISE = 64 * 1024
 const noop = (): void => {}
 const executeFile = promisify(execFile)
-const unavailable = (): DomainError => new DomainError('SCREENSHOT_LIVE_UNAVAILABLE', '当前 Steam 无法安全使用免重启截图接口，可改用退出后导入')
+const unavailable = (): DomainError => new DomainError('SCREENSHOT_LIVE_UNAVAILABLE', '当前 Steam 无法使用截图接口，可改用模式二导入')
+const otherGame = (): DomainError => new DomainError('SCREENSHOT_OTHER_GAME_RUNNING', 'Steam 正在运行其他游戏。请选择正在运行的游戏或使用模式二导入')
 const stoppedError = (): DomainError => new DomainError('SCREENSHOT_LIVE_STOP_FAILED', '尚未确认截图辅助进程已退出，已停止后续导入')
 const samePath = (a: string, b: string): boolean => win32.normalize(a).toLowerCase() === win32.normalize(b).toLowerCase()
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const pid = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 0xffffffff
 const ticks = (value: unknown): value is string => typeof value === 'string' && /^[1-9]\d{1,18}$/.test(value)
 const safeCode = (value: unknown): value is string => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value)
-const individual = (value: unknown): value is string => typeof value === 'string' && /^\d{17}$/.test(value) && BigInt(value) > STEAM_ID_BASE && BigInt(value) <= STEAM_ID_BASE + 0xffffffffn
+const activityId = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 0xffffffff
 
 export interface ScreenshotApiContext {
   compatibility?: SteamCompatibilityLaunchProfile
@@ -31,7 +31,6 @@ export interface ScreenshotApiContext {
   clientSha256: string
   steamPid: number
   steamStartTicks: string
-  steamId: string
   appId: number
   ownerPid: number
   ownerStartTicks: string
@@ -50,7 +49,7 @@ export interface ScreenshotApiDiscoveryDependencies {
   digest(bytes: Buffer): string
 }
 
-export async function discoverScreenshotApiContext(steamPath: string, userId: string, requestedAppId: string | number,
+export async function discoverScreenshotApiContext(steamPath: string, _userId: string, requestedAppId: string | number,
   overrides: Partial<ScreenshotApiDiscoveryDependencies> = {}): Promise<ScreenshotApiContext> {
   const deps: ScreenshotApiDiscoveryDependencies = { platform: process.platform, arch: process.arch, ownerPid: process.pid,
     execute: async (command, args, options) => ({ stdout: (await executeFile(command, args, options)).stdout }),
@@ -59,35 +58,50 @@ export async function discoverScreenshotApiContext(steamPath: string, userId: st
     const appText = String(requestedAppId)
     if (deps.platform !== 'win32' || deps.arch !== 'x64' || !pid(deps.ownerPid) || typeof steamPath !== 'string' ||
       !win32.isAbsolute(steamPath) || steamPath.startsWith('\\\\') || steamPath.includes('\0') ||
-      typeof userId !== 'string' || !/^[1-9]\d{0,9}$/.test(userId) || BigInt(userId) > 0xffffffffn ||
       !/^[1-9]\d{0,7}$/.test(appText) || Number(appText) > 0xffffff || Number(appText) === 480) throw unavailable()
     const root = win32.normalize(steamPath)
     const script = `$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-$config=Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Valve\\Steam'
-$all=@(Get-Process -Name steam -ErrorAction Stop)
+$config=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Valve\\Steam',$false)
+if(!$config){throw 'Steam configuration unavailable'}
+$registryExe=$config.GetValue('SteamExe',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+$owner=Get-Process -Id ${deps.ownerPid}
+$all=@(Get-Process -Name steam -ErrorAction Stop | Where-Object { $_.SessionId -eq $owner.SessionId })
 if($all.Count -ne 1){throw 'Steam instance unavailable'}
 $steam=$all[0]
-$image=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$steam.Id)).ExecutablePath
-if(!$image -or !$config.SteamExe){throw 'Steam executable unavailable'}
-$owner=Get-Process -Id ${deps.ownerPid}
-$runningAppId=0
-if($null -ne $config.RunningAppID){$runningAppId=[long]$config.RunningAppID}
-$apps='HKCU:\\Software\\Valve\\Steam\\Apps'
-$keys=@(if(Test-Path -LiteralPath $apps){Get-ChildItem -LiteralPath $apps -ErrorAction Stop})
+$image=$steam.Path
+if(!$image){$image=(Get-CimInstance Win32_Process -Filter ('ProcessId='+$steam.Id)).ExecutablePath}
+if(!$image -or !$registryExe){throw 'Steam executable unavailable'}
+$runningAppId=$config.GetValue('RunningAppID',0)
+if($runningAppId -isnot [int] -and $runningAppId -isnot [long]){throw 'Steam activity unavailable'}
+$apps=$config.OpenSubKey('Apps',$false)
+$keys=@(if($apps){$apps.GetSubKeyNames()})
 if($keys.Count -gt 4096){throw 'Steam activity unavailable'}
-$running=@(foreach($key in $keys){$item=Get-ItemProperty -LiteralPath $key.PSPath;if($null -ne $item.Running -and [long]$item.Running -ne 0){if($key.PSChildName -notmatch '^[0-9]+$'){throw 'Steam activity unavailable'};[long]$key.PSChildName}})
-@{steamExe=$image;registryExe=[string]$config.SteamExe;steamPid=$steam.Id;steamStartTicks=$steam.StartTime.ToUniversalTime().Ticks.ToString();ownerPid=$owner.Id;ownerStartTicks=$owner.StartTime.ToUniversalTime().Ticks.ToString();runningAppId=$runningAppId;runningAppIds=@($running)}|ConvertTo-Json -Compress -Depth 4`
+$running=@(foreach($name in $keys){
+  $key=$apps.OpenSubKey($name,$false)
+  if(!$key){throw 'Steam activity unavailable'}
+  try{$flag=$key.GetValue('Running',0)}finally{$key.Dispose()}
+  if($flag -isnot [int] -and $flag -isnot [long]){throw 'Steam activity unavailable'}
+  if($flag -ne 0){
+    if($name -notmatch '^[0-9]+$'){throw 'Steam activity unavailable'}
+    [long]$name
+  }
+})
+if($apps){$apps.Dispose()}
+$config.Dispose()
+@{steamExe=$image;registryExe=[string]$registryExe;steamPid=$steam.Id;steamStartTicks=$steam.StartTime.ToUniversalTime().Ticks.ToString();ownerPid=$owner.Id;ownerStartTicks=$owner.StartTime.ToUniversalTime().Ticks.ToString();runningAppId=$runningAppId;runningAppIds=@($running)}|ConvertTo-Json -Compress -Depth 4`
     const powershell = win32.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const { stdout } = await deps.execute(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
       { windowsHide: true, timeout: 10_000, maxBuffer: 128 * 1024, encoding: 'utf8', shell: false })
     const state: unknown = JSON.parse(stdout.trim().replace(/^\uFEFF/, ''))
     if (!object(state) || typeof state.steamExe !== 'string' || typeof state.registryExe !== 'string' || !pid(state.steamPid) ||
       state.ownerPid !== deps.ownerPid || state.steamPid === deps.ownerPid || !ticks(state.steamStartTicks) || !ticks(state.ownerStartTicks) ||
-      state.runningAppId !== 0 || !Array.isArray(state.runningAppIds) || state.runningAppIds.length > 4096 ||
-      state.runningAppIds.some(id => id !== 0) || !samePath(state.steamExe, state.registryExe) ||
+      !activityId(state.runningAppId) || !Array.isArray(state.runningAppIds) || state.runningAppIds.length > 4096 ||
+      !state.runningAppIds.every(activityId) || !samePath(state.steamExe, state.registryExe) ||
       !samePath(win32.dirname(state.steamExe), root) || win32.basename(state.steamExe).toLowerCase() !== 'steam.exe') throw unavailable()
+    // Match NativeSession's ActivityAllows both before and after the screenshot worker starts.
+    if ([state.runningAppId, ...state.runningAppIds].some(id => id !== 0 && id !== Number(appText))) throw otherGame()
     const steamExe = win32.normalize(state.steamExe)
     const clientDll = win32.join(root, 'steamclient64.dll')
     for (const [path, directory] of [[root, true], [steamExe, false], [clientDll, false]] as const) {
@@ -106,8 +120,11 @@ $running=@(foreach($key in $keys){$item=Get-ItemProperty -LiteralPath $key.PSPat
     const compatibility = await deps.resolveCompatibility?.(clientSha256, 'screenshots')
     if (deps.resolveCompatibility ? !compatibility : clientSha256 !== CLIENT_HASH) throw unavailable()
     return { ...(compatibility ? { compatibility } : {}), steamExe, clientDll, clientSha256, steamPid: state.steamPid, steamStartTicks: state.steamStartTicks,
-      steamId: String(STEAM_ID_BASE + BigInt(userId)), appId: Number(appText), ownerPid: deps.ownerPid, ownerStartTicks: state.ownerStartTicks }
-  } catch { throw unavailable() }
+      appId: Number(appText), ownerPid: deps.ownerPid, ownerStartTicks: state.ownerStartTicks }
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'SCREENSHOT_OTHER_GAME_RUNNING') throw otherGame()
+    throw unavailable()
+  }
 }
 
 export interface ScreenshotApiImage { path: string; width: number; height: number; sha256: string }
@@ -162,7 +179,7 @@ export class ScreenshotApiHost {
     try {
       await stopping
       if (!context || !pid(context.steamPid) || !pid(context.ownerPid) || context.steamPid === context.ownerPid || !ticks(context.steamStartTicks) || !ticks(context.ownerStartTicks) ||
-        !individual(context.steamId) || !Number.isInteger(context.appId) || context.appId <= 0 || context.appId > 0xffffff || context.appId === 480 ||
+        !Number.isInteger(context.appId) || context.appId <= 0 || context.appId > 0xffffff || context.appId === 480 ||
         !/^[a-f0-9]{64}$/.test(context.clientSha256) || !win32.isAbsolute(context.clientDll) || !win32.isAbsolute(context.steamExe) ||
         !samePath(win32.dirname(context.clientDll), win32.dirname(context.steamExe)) || win32.basename(context.clientDll).toLowerCase() !== 'steamclient64.dll' || win32.basename(context.steamExe).toLowerCase() !== 'steam.exe') throw unavailable()
       const compatibility = this.options.resolveCompatibility ? await this.options.resolveCompatibility(context.clientSha256, 'screenshots') : context.compatibility
@@ -173,7 +190,7 @@ export class ScreenshotApiHost {
       const root = await this.regular(stageRoot, true)
       if (revision !== this.revision) throw unavailable()
       const args = [context.clientDll, context.clientSha256, String(context.steamPid), context.steamStartTicks, String(context.appId),
-        context.steamId, String(context.ownerPid), context.ownerStartTicks, root]
+        String(context.ownerPid), context.ownerStartTicks, root]
       args.push(...steamCompatibilityArguments(compatibility))
       const child = (this.options.spawn ?? ((executable, values) => spawnProcess(executable, values, { windowsHide: true, stdio: 'pipe', shell: false })))(worker, args)
       let resolveReady!: () => void, rejectReady!: (error: DomainError) => void
@@ -205,7 +222,7 @@ export class ScreenshotApiHost {
   }
   private fault(session: Session, code: string): void {
     if (session.closed) return
-    if (session.startup) { clearTimeout(session.startup.timer); session.startup.reject(unavailable()); session.startup = null }
+    if (session.startup) { clearTimeout(session.startup.timer); session.startup.reject(code === 'GAME_ACTIVE' ? otherGame() : unavailable()); session.startup = null }
     if (session.pending) this.settle(session, { status: session.pending.written ? 'uncertain' : 'rejected', mayHaveSubmitted: session.pending.written,
       code, ...(session.pending.handle === undefined ? {} : { handle: session.pending.handle }) })
     this.retire(session)
@@ -263,7 +280,7 @@ export class ScreenshotApiHost {
         }
         if (session.closing) continue
         if (message.op === 'ready') {
-          if (!session.startup || session.ready || message.protocol !== 1 || message.steamId !== session.context.steamId || message.appId !== session.context.appId ||
+          if (!session.startup || session.ready || message.protocol !== 2 || message.destination !== 'steam-client' || message.appId !== session.context.appId ||
             message.screenshotsVersion !== 'STEAMSCREENSHOTS_INTERFACE_VERSION003' || message.getter !== undefined && !['generic12', 'screenshots18'].includes(String(message.getter))) throw new Error()
           clearTimeout(session.startup.timer); session.ready = true; session.startup.resolve(); session.startup = null; continue
         }

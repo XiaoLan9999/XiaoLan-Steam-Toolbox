@@ -10,7 +10,8 @@ import './screenshot-library.css'
 interface LibraryProps {
   catalog: ScreenshotCatalog
   initialUserId: string
-  targetUserId: string
+  /** null sends through the current Steam session. An empty string is an unselected local target. */
+  targetUserId: string | null
   queueAppId: string | null
   onClose: () => void
   onQueued: (images: ScreenshotImage[], appId: string) => void
@@ -106,9 +107,10 @@ function LibraryDialog({ catalog, initialUserId: userId, targetUserId, queueAppI
   const gameLabel = (id: string) => names.get(id) ? `${gameName(id)} · ${id}` : gameName(id)
   const account = catalog.users.find(user => user.id === userId)
   const target = catalog.users.find(user => user.id === targetUserId)
+  const destinationReady = targetUserId === null || !!target
   const format = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }), [language])
   const selectionAppId = selected[0]?.appId
-  const canQueue = !!data && !!target && !!selectionAppId && (queueAppId === null || queueAppId === selectionAppId)
+  const canQueue = !!data && destinationReady && !!selectionAppId && (queueAppId === null || queueAppId === selectionAppId)
   const match = (text: string) => {
     const term = text.trim().toLocaleLowerCase()
     return games.filter(game => gameLabel(game.appId).toLocaleLowerCase().includes(term))
@@ -252,7 +254,7 @@ function LibraryDialog({ catalog, initialUserId: userId, targetUserId, queueAppI
                 </button>
                 <label title={item.name}>
                   <input type="checkbox" aria-label={t(`选择 ${item.name}`, `Select ${item.name}`)}
-                    disabled={!enabled || !!busy || !target} checked={checked} onChange={() => setSelected(previous =>
+                    disabled={!enabled || !!busy || !destinationReady} checked={checked} onChange={() => setSelected(previous =>
                       checked ? previous.filter(other => other.id !== item.id) : [...previous, item])} />
                   <span>{gameName(item.appId)}
                     <small>{Number.isFinite(Date.parse(item.takenAt)) ? format.format(new Date(item.takenAt)) : item.name}</small>
@@ -268,7 +270,8 @@ function LibraryDialog({ catalog, initialUserId: userId, targetUserId, queueAppI
     </nav>}
     <footer>
       <div>
-        <strong>{t('导入目标', 'Import to')} · {target ? `${target.displayName} · ${target.id}` : t('请先选择目标账号', 'Choose an account first')}</strong>
+        <strong>{t('导入目标', 'Import to')} · {targetUserId === null ? t('Steam 客户端当前账号', 'Current Steam session')
+          : target ? `${target.displayName} · ${target.id}` : t('请先选择目标账号', 'Choose an account first')}</strong>
         <p>{queueAppId === '' ? t('请先为待导入图片选择游戏或清空队列', 'Choose a game for the queued images or clear the queue first')
           : queueAppId ? t(`当前队列仅可添加 ${gameLabel(queueAppId)} 的截图`, `Only ${gameLabel(queueAppId)} screenshots can be added to this queue`)
             : t('可多选本页同一游戏的截图，翻页会清空选择', 'Select one game per page. Changing pages clears the selection')}</p>

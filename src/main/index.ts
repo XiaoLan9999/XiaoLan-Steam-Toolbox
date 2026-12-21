@@ -65,10 +65,8 @@ import { ScreenshotLibrary } from './screenshot-library'
 import { assertStorageExportPath } from './storage-export-path'
 import { discoverScreenshotSteamPaths, isSteamClientRunning } from './steam-screenshot-runtime'
 import { ScreenshotImport, screenshotImportBlocksChannel } from './screenshot-import'
-import { createScreenshotSteamRuntime } from './steam-screenshot-lifecycle-runtime'
 import { ScreenshotApiHost, discoverScreenshotApiContext } from './screenshot-api-host'
 import { ScreenshotLiveImport } from './screenshot-live-import'
-import { ScreenshotLocalImport } from './screenshot-local-import'
 import { hasScreenshotIdentityWork, readScreenshotActiveUser, shutdownScreenshotIdentityReads } from './screenshot-active-user'
 import { PersonaLockService } from './persona-lock-service'
 import { connectNativePersona, hasNativePersonaWork, shutdownNativePersonaSessions } from './persona-lock-client'
@@ -484,41 +482,25 @@ app.whenReady().then(async () => {
   screenshotApiHost = new ScreenshotApiHost({ resolveCompatibility: resolveSteamCompatibility, isCompatibilityRevoked: isSteamCompatibilityRevoked, workerPath: () => app.isPackaged
     ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
     : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe') })
-  screenshotImport = new ScreenshotImport({ service: screenshotService, runtime: createScreenshotSteamRuntime(),
-    localImport: new ScreenshotLocalImport({ service: screenshotService,
-      readActiveUser: steamPath => readScreenshotActiveUser(steamPath, app.isPackaged
-        ? join(process.resourcesPath, 'screenshot-import', 'screenshot-import-host-x64.exe')
-        : join(app.getAppPath(), 'resources', 'screenshot-import', 'screenshot-import-host-x64.exe'), { resolveCompatibility: resolveSteamCompatibility }) }),
+  screenshotImport = new ScreenshotImport({ service: screenshotService,
     liveImport: new ScreenshotLiveImport({ service: screenshotService,
       directory: join(app.getPath('userData'), 'screenshot-live-imports'),
       discoverContext: (root, user, appId) => discoverScreenshotApiContext(root, user, appId, { resolveCompatibility: resolveSteamCompatibility }),
       createHost: () => screenshotApiHost!,
       progress: phase => emit({ type: 'screenshotImportProgress', phase }) }),
-    assertRestartAllowed: mode => {
+    assertLiveAllowed: () => {
       const status = gameStatus?.snapshot()
       const simulation = localAppSimulation?.state()
       const copy = statusCopy?.state()
       const native = nativePresenceForQuit?.diagnostics()
-      if (mode !== 'live' && screenshotApiHost?.hasClientWork() || hasScreenshotIdentityWork() || accountTransition.active || screenshotPresenceOperations > 0 || localAppSimulation?.hasClientWork() ||
+      if (hasScreenshotIdentityWork() || accountTransition.active || screenshotPresenceOperations > 0 || localAppSimulation?.hasClientWork() ||
           hasNativePersonaWork() || personaLock && (personaLock.state().busy || ['checking', 'locked'].includes(personaLock.state().status)) ||
           native && (native.active || native.retiringCount > 0) ||
           status && (status.busy || status.connected || status.status === 'connecting' || status.live?.patchActive || status.liveLock) ||
           simulation && (simulation.busy || simulation.appId !== null || ['starting', 'running', 'stopping'].includes(simulation.status)) ||
           copy && (copy.busy || ['previewing', 'starting', 'following', 'waiting', 'stopping'].includes(copy.phase) || copy.error?.code === 'COPY_STOP_UNCONFIRMED')) {
-        throw new DomainError('SCREENSHOT_STEAM_WORK_BUSY', '请先停止模拟、锁定或状态复制并断开本机游戏状态连接，再自动重启 Steam')
+        throw new DomainError('SCREENSHOT_STEAM_WORK_BUSY', '请先停止工具箱的模拟、锁定或状态复制，或选择模式二导入本地')
       }
-    },
-    confirmRestart: async () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return false
-      const en = store.getLanguage() === 'en'
-      const choice = await dialog.showMessageBox(mainWindow, { type: 'warning',
-        title: en ? 'Restart Steam to import screenshots?' : '退出并重启 Steam 以导入截图？',
-        message: en ? 'Mode 2 targets the account currently in use. Exit Steam, import locally and reopen it?' : '模式二的目标账号正在 Steam 中使用。是否正常退出、导入本地截图并重新打开？',
-        detail: en ? 'Steam friends and chat will disconnect briefly. Save your work and exit games first. The toolbox will not force-kill Steam. If it cannot exit within 60 seconds, no screenshots will be imported. Steam Cloud upload still requires your confirmation in Steam'
-          : 'Steam 好友和聊天会短暂断开。请先保存进度并退出游戏。工具箱不会强杀 Steam；60 秒内无法完全退出则不导入。这里只导入本地截图库，云端上传仍需你在 Steam 中确认',
-        buttons: en ? ['Cancel', 'Exit Steam, import & reopen'] : ['取消', '退出 Steam、导入并重开'],
-        defaultId: 0, cancelId: 0, noLink: true })
-      return choice.response === 1
     },
     progress: phase => emit({ type: 'screenshotImportProgress', phase }) })
   screenshotController = new ScreenshotController(screenshotService,

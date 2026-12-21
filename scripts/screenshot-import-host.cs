@@ -218,18 +218,16 @@ internal static class ScreenshotImportHost
         internal int SteamPid, OwnerPid;
         internal long SteamStart, OwnerStart;
         internal uint Target;
-        internal ulong Expected;
         internal static Binding Parse(string[] args)
         {
-            Require(IntPtr.Size == 8 && args.Length == 9, "ARGUMENTS_INVALID"); Binding b = new Binding();
+            Require(IntPtr.Size == 8 && args.Length == 8, "ARGUMENTS_INVALID"); Binding b = new Binding();
             b.Dll = RegularPath(args[0]); Require(String.Equals(Path.GetFileName(b.Dll), "steamclient64.dll", StringComparison.OrdinalIgnoreCase) && SteamPublicProfile.TrySelect(args[1], out b.Profile) && b.Profile.Supports("screenshots") && Hash(b.Dll) == b.Profile.Hash, "DLL_UNSUPPORTED");
             b.SteamExe = RegularPath(Path.Combine(Path.GetDirectoryName(b.Dll), "steam.exe"));
             Require(Int32.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamPid) && b.SteamPid > 0 && Int64.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out b.SteamStart) && b.SteamStart > 0, "ARGUMENTS_INVALID");
             Require(UInt32.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out b.Target) && b.Target > 0 && b.Target <= 0xffffff && b.Target != 480, "ARGUMENTS_INVALID");
-            Require(UInt64.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out b.Expected) && b.Expected > SteamIdBase && b.Expected - SteamIdBase <= UInt32.MaxValue, "ARGUMENTS_INVALID");
-            Require(Int32.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerPid) && b.OwnerPid > 0 && Int64.TryParse(args[7], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerStart) && b.OwnerStart > 0, "ARGUMENTS_INVALID");
+            Require(Int32.TryParse(args[5], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerPid) && b.OwnerPid > 0 && Int64.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out b.OwnerStart) && b.OwnerStart > 0, "ARGUMENTS_INVALID");
             using (Process self = Process.GetCurrentProcess()) Require(b.OwnerPid != b.SteamPid && b.OwnerPid != self.Id && b.SteamPid != self.Id, "ARGUMENTS_INVALID");
-            b.StagingRoot = SafeDirectory(args[8]); b.Check(); return b;
+            b.StagingRoot = SafeDirectory(args[7]); b.Check(); return b;
         }
         internal static Binding ParseIdentity(string[] args)
         {
@@ -363,8 +361,21 @@ internal static class ScreenshotImportHost
             try { output.Emit("lifecycle", null, new Dictionary<string, object> { { "stage", "cleanup" }, { "userReleased", userOk }, { "pipeReleased", pipeOk }, { "threadMemoryReleased", memoryOk }, { "libraryReleased", libraryOk } }); } catch { }
         }
     }
+    // Steam routes the screenshots. Keep its current session stable within this batch
+    // without accepting an account from the picker or returning one to the caller.
+    internal sealed class SessionAccount
+    {
+        private ulong initial;
+        internal void Observe(ulong current)
+        {
+            Require(current > SteamIdBase && current - SteamIdBase <= UInt32.MaxValue, "NOT_LOGGED_ON");
+            if (initial == 0) initial = current;
+            Require(initial == current, "SESSION_CHANGED");
+        }
+    }
     private sealed class NativeSession : IImportSession
     {
+        private readonly SessionAccount account = new SessionAccount();
         private readonly Binding binding;
         private readonly SteamPublicProfile profile;
         private readonly Protocol output;
@@ -407,7 +418,7 @@ internal static class ScreenshotImportHost
                     if (screenshots == IntPtr.Zero) { getter = "screenshots18"; screenshots = Method<UserInterface>(client, SteamPublicMethod.GetScreenshots)(client, userHandle, pipe, version.Value); }
                 }
                 add = Method<AddScreenshot>(screenshots, SteamPublicMethod.AddScreenshot); Check();
-                output.Emit("ready", null, new Dictionary<string, object> { { "steamId", b.Expected.ToString(CultureInfo.InvariantCulture) }, { "appId", b.Target }, { "protocol", 1 }, { "screenshotsVersion", "STEAMSCREENSHOTS_INTERFACE_VERSION003" }, { "getter", getter } });
+                output.Emit("ready", null, new Dictionary<string, object> { { "destination", "steam-client" }, { "appId", b.Target }, { "protocol", 2 }, { "screenshotsVersion", "STEAMSCREENSHOTS_INTERFACE_VERSION003" }, { "getter", getter } });
             }
             catch { Dispose(); throw; }
         }
@@ -427,7 +438,12 @@ internal static class ScreenshotImportHost
         private void Check()
         {
             binding.Check(); Require(loggedOn(user), "NOT_LOGGED_ON"); IntPtr result = Marshal.AllocHGlobal(8);
-            try { Marshal.WriteInt64(result, 0); Require(steamId(user, result) == result && unchecked((ulong)Marshal.ReadInt64(result)) == binding.Expected, "IDENTITY_MISMATCH"); }
+            try
+            {
+                Marshal.WriteInt64(result, 0);
+                Require(steamId(user, result) == result, "SESSION_UNAVAILABLE");
+                account.Observe(unchecked((ulong)Marshal.ReadInt64(result)));
+            }
             finally { Marshal.FreeHGlobal(result); }
             binding.Check(); Require(appId(utils) == binding.Target, "APP_MISMATCH"); binding.Check(); Require(licensed(apps, binding.Target), "NOT_LICENSED"); binding.Check();
         }

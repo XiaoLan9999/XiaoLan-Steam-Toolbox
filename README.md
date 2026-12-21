@@ -343,26 +343,26 @@ npm.cmd run dist
 
 ## Steam 截图工具
 
-打开页面会优先选择这台电脑上 Steam 正在使用的账号。识别不到时会参考最近使用记录，多个账号都没有记录时请手动选择。点击「本机截图库」里的任一账号可浏览其本地截图、查看大图或打开文件夹。浏览不会切换 Steam 账号或改变导入目标。若要把其他账号的截图导入当前账号，请勾选同一游戏的图片并点击「加入待导入」，核对目标账号和游戏后再确认。若希望由原账号发布，请切回原账号，在 Steam 截图管理器确认上传和可见性。
+默认使用 Steam 客户端当前会话，选择游戏和图片即可，无需选择本机账号。游戏运行中可以为同一款游戏传图。若在玩另一款游戏、需要填写说明或准备其他账号的截图，请选模式二，按昵称和 ID 指定本地图库。当前账号识别仅用于建议目录，识别失败时可以手选。
 
-侧栏的“Steam 截图工具”参考 [SteaScree](https://github.com/awthwathje/SteaScree) 的本地截图准备流程，使用独立 TypeScript 实现，不捆绑原 Qt 程序或复制其源码。无需在工具箱登录，也不需要启动游戏：选择本地 Steam 用户、目标游戏和图片，即可准备 Steam 能读取的 JPEG、缩略图及 `screenshots.vdf` 记录，最后从 Steam 客户端自行确认上传与可见性。详细实现及恢复说明见 [截图工具说明](docs/steam-screenshots.md)。
+点击「本机截图库」里的任一账号可浏览其本地截图、查看大图或打开文件夹。勾选同一游戏的图片并点击「加入待导入」即可加入队列。浏览不会切换 Steam 账号或改变导入目标。若希望由原账号发布，请切回原账号，在 Steam 截图管理器确认上传和可见性。详细实现及恢复说明见 [截图工具说明](docs/steam-screenshots.md)。
 
 1. 启动时自动读取一次 Steam 安装位置、`userdata`、登录用户名称、各游戏库清单和已有截图记录。可手动选择目录并记住，下次无需重新定位。
 2. 用户选项同时显示昵称、AccountID 与 SteamID64。游戏支持按名称 / AppID 搜索，已发现的非 Steam 64 位 GameID 也会保留，不要求玩家自己换算 ID。
 3. 缺失的游戏名称通过 Steam 官方 Store 域名查询；用户名称通过公开 Steam 资料补全。后台最多 3 个匿名请求，不携带登录令牌或 Cookie。启动与手动刷新会重新拉取，离线保留本地资料和名称缓存；查名失败仍可按有效 AppID 使用，不擅自替换为其它游戏。
 4. 添加 PNG / JPEG / WebP / BMP 图片，检查预览、目标用户 / 游戏、JPEG 质量及大图自动缩放。源图不修改；图片一次最多 100 张、单张 32 MiB，以限制内存占用，这与好友发送数量没有关系。
-5. **先完全退出 Steam 客户端**，再确认“备份并准备本地截图”。工具会再次检查进程、备份原始索引、同步写入新 JPEG 与缩略图，最后原子提交索引。处理失败不删除已有截图，也不会强行关闭 Steam。
-6. 启动 Steam，在该游戏的截图管理器中选择新图片，再自行确认云端上传。工具箱的“已准备”只表示本地文件已写好，不表示已经上传到 Steam Cloud。
+5. 模式一由 Steam 截图接口确认添加到当前会话的图库。模式二先备份原始索引，再写入 JPEG、缩略图和索引。检测到其他程序并发修改索引时会停止。两种模式都不会退出或重启 Steam。
+6. 在 Steam 截图管理器核对图片并确认上传和可见性。模式二写入后，Steam 可能要等切号或下次启动才显示新图，也可能用缓存重写索引。请先核对图库再重试。
 
 图片转换在不含应用 preload / Node API 的隔离内存窗口中进行，禁止访问网络。目标目录、索引、源图变化及符号链接会在写入前检查。原始索引和事务清单位于目标用户 `760/.xiaolan-screenshot-backups/`，需手动恢复时先退出 Steam 并备份当前索引。
 
 名称缓存和选中目录分别位于工具箱数据目录的 `screenshot-catalog-names.json` 与 `screenshot-preferences.json`；它们不是登录凭据，删除后可重新识别。图片队列只保存在内存中；准备完成的截图与原索引备份保存在 Steam 的 `userdata` 中，不属于工具箱 SQLite 导出文件。
 
-模式二若要写入正在被 Steam 使用的当前账号，可以先手动完全退出，或单独勾选“自动退出并重启 Steam”（默认关闭）。启用后还会弹出原生确认框，提示好友／聊天暂时断开；请先保存进度并退出游戏，停止模拟、锁定、状态复制及本机状态连接。只有确认后才正常请求 Steam 退出，不会强杀 Steam；60 秒未退出就停止且不写入。若导入已完成但重开失败，会单独提示不要重复导入。目标不是当前账号时，上述退出流程不会触发，即使勾选也不触发。
+如果接口不可用，请自行选择模式二。任一模式都不会自动转到另一种模式，避免重复导入。
 
-从 0.16.4 起，导入必须明确选择两种模式之一，默认模式一；不再使用“优先免重启失败后转重启”的联动逻辑。模式一仅处理当前 Steam 账号，模式二可为非当前账号先准备图库，等待以后自然切号生效。自动退出并重启仅是模式二针对当前账号的独立选项，默认关闭。截图导入防重记录保存在工具箱数据目录的 `screenshot-live-imports/`，不含源图片绝对路径或登录凭据；不确定结果会保留临时 JPEG。该目录与 Steam 的截图文件都不包含在 SQLite 导出中，迁移时需单独保留。
+截图防重复记录保存在工具箱数据目录的 `screenshot-live-imports/`。当前会话的记录不包含账号 ID、源图片绝对路径或登录凭据。结果未确认时会保留临时 JPEG。该目录与 Steam 的截图文件都不包含在 SQLite 导出中，迁移时需单独保留。
 
-**English:** Choose a local user and game, add images and select one of two explicit modes. Mode 1 is the default: it uses a local placeholder helper and Steam screenshot API for the currently signed-in Steam account, without restarting. Failure never selects Mode 2 automatically. Mode 2 writes the selected account's local library with a backup. A verified non-current account is prepared without exiting Steam; switch to that account later to see the images. If Mode 2 targets the current account, fully exit Steam manually or separately enable automatic exit/reopen, which defaults off and requires confirmation. That option never closes Steam for a non-current target. A successful import with failed reopening is reported separately to prevent duplicates. Review and confirm any cloud upload in Steam yourself; source images stay unchanged.
+**English**  Mode 1 adds images to the current Steam session, even while the selected game is running. Mode 2 writes to a selected local library with a backup and works while another game is running. Steam may refresh or rewrite its cached index later. Neither mode restarts Steam. Confirm the final upload and visibility in Steam.
 
 ## 账号状态检查
 

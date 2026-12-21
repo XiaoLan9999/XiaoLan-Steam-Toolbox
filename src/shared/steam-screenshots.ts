@@ -113,7 +113,7 @@ export interface ScreenshotPrepareResult {
   outcomes?: ScreenshotImageOutcome[]
   completedImageIds?: string[]
   warning?: 'LIVE_WORKER_STOP_UNCONFIRMED'
-  activation?: 'after-account-switch'
+  activation?: 'after-account-switch' | 'after-steam-refresh'
 }
 
 export const SCREENSHOT_MAX_SIDE = 16_000

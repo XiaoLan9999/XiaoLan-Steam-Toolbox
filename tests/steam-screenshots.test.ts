@@ -7,7 +7,6 @@ import { appendScreenshotMetadata, parseScreenshotVdf, vdfChild, vdfPath } from 
 import { screenshotShortcutNames } from '../src/main/steam-screenshot-shortcuts'
 import type { ScreenshotPrepareInput } from '../src/shared/steam-screenshots'
 import { ScreenshotImport } from '../src/main/screenshot-import'
-import { ScreenshotLocalImport } from '../src/main/screenshot-local-import'
 
 const roots: string[] = []
 const SID = '76561198000000123'
@@ -211,7 +210,7 @@ describe('transactional local Steam screenshot preparation', () => {
     expect(vdfPath(parseScreenshotVdf(await fs.readFile(vdf, 'utf8')), 'screenshots', input.appId, '0', 'gameid')?.value).toBe(input.appId)
   })
 
-  it('blocks running Steam before writing and preserves pending images', async () => {
+  it('keeps direct legacy calls without an explicit local mode offline-only', async () => {
     const { service, input, running, vdf } = await fixture()
     running.mockResolvedValue(true)
     await expect(service.prepare(input)).rejects.toMatchObject({ code: 'SCREENSHOT_STEAM_RUNNING' })
@@ -263,7 +262,7 @@ describe('transactional local Steam screenshot preparation', () => {
       await fs.writeFile(lockPath, 'external lock owner')
       return false
     })
-    await service.prepare(input)
+    await expect(service.prepare(input)).rejects.toMatchObject({code: 'SCREENSHOT_METADATA_CHANGED'})
     expect(await fs.readFile(lockPath, 'utf8')).toBe('external lock owner')
   })
 
@@ -356,33 +355,24 @@ describe('read-only screenshot preflight and graceful import fixture', () => {
     expect(await fs.readFile(vdf, 'utf8')).toBe('"screenshots" {')
   })
 
-  it('commits real fixture images/index only while the fake client is stopped, before reopening', async () => {
+  it('imports through the local entry while Steam stays open, ignoring a stale restart preference', async () => {
     const { service, input, running, vdf, root } = await fixture()
-    let clientRunning = true
-    let time = 0
-    running.mockImplementation(async () => clientRunning)
+    running.mockClear().mockResolvedValue(true)
     const originalImage = await fs.readFile(path.join(root, 'source.png'))
-    const client = { executable: path.join(root, 'steam.exe'), pid: 1234, startTicks: '638964000000000001' }
-    const launch = vi.fn(async () => {
-      const text = await fs.readFile(vdf, 'utf8')
-      const entry = vdfPath(parseScreenshotVdf(text), 'screenshots', APP, '4')!
-      const filename = vdfChild(entry.children, 'filename')?.value
-      expect(filename).toBeTypeOf('string')
-      expect((await fs.readFile(path.join(root, 'userdata', USER, '760', 'remote', filename!))).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
-      expect(await fs.readFile(path.join(root, 'source.png'))).toEqual(originalImage)
-      clientRunning = true
-    })
-    const localImport = new ScreenshotLocalImport({ service, readActiveUser: async () => ({ steamPath: root, steamExe: client.executable,
-      steamPid: client.pid, steamStartTicks: client.startTicks, steamId: SID, clientSha256: 'a'.repeat(64) }) })
-    const operation = new ScreenshotImport({ service, localImport, confirmRestart: async () => true, assertRestartAllowed: () => {},
-      runtime: { isRunning: async () => clientRunning, resolveRunningClient: async () => client,
-        requestShutdown: async () => { clientRunning = false }, start: launch },
-      progress: () => {}, now: () => time, sleep: async ms => { time += ms } })
+    const assertLiveAllowed = vi.fn(() => { throw new Error('unexpected Steam client call') })
+    const operation = new ScreenshotImport({ service, assertLiveAllowed, progress: () => {} })
     const imported = await operation.prepare({ ...input, mode: 'local-account', restartSteam: true })
-    expect(imported).toMatchObject({ imported: 1, steamRestart: 'restarted' })
-    expect(launch).toHaveBeenCalledExactlyOnceWith(client)
+    expect(imported).toMatchObject({ imported: 1, method: 'index', activation: 'after-steam-refresh', completedImageIds: input.imageIds })
+    expect(imported.steamRestart).toBeUndefined()
+    expect(assertLiveAllowed).not.toHaveBeenCalled()
+    expect(running).not.toHaveBeenCalled()
+    const entry = vdfPath(parseScreenshotVdf(await fs.readFile(vdf, 'utf8')), 'screenshots', APP, '4')!
+    const filename = vdfChild(entry.children, 'filename')?.value
+    expect(filename).toBeTypeOf('string')
+    expect((await fs.readFile(path.join(root, 'userdata', USER, '760', 'remote', filename!))).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
+    expect(await fs.readFile(path.join(root, 'source.png'))).toEqual(originalImage)
     expect(service.getImages()).toEqual([])
-    expect(await fs.readFile(path.join(imported!.backupPath!, 'screenshots.vdf'), 'utf8')).toBe(ORIGINAL)
+    expect(await fs.readFile(path.join(imported.backupPath!, 'screenshots.vdf'), 'utf8')).toBe(ORIGINAL)
   })
 })
 

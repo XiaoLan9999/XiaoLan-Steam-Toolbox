@@ -14,7 +14,6 @@ import {
 import { appendScreenshotMetadata, parseScreenshotVdf, vdfChild, vdfPath, type VdfNode } from './steam-screenshot-vdf'
 import { screenshotShortcutNames } from './steam-screenshot-shortcuts'
 import { safeScreenshotLiveDirectory, screenshotLiveUncertainDigests } from './screenshot-live-import'
-import { consumeScreenshotInactivePermit, type ScreenshotInactivePermit } from './screenshot-local-import'
 
 export interface ScreenshotImageAdapter {
   inspect(data: Buffer): Promise<{ width: number; height: number; previewJpeg: Buffer }>
@@ -100,12 +99,33 @@ async function optionalFile(file: string, maxBytes = MAX_METADATA_BYTES): Promis
   try { return await regularFile(file, maxBytes) } catch (error) { if (errorCode(error) === 'ENOENT') return null; throw error }
 }
 
-export async function safeRoot(root: string): Promise<string> {
+function metadataChanged(): never {
+  fail('METADATA_CHANGED', 'Steam 正在更新截图索引，请稍后重试')
+}
+
+// The client may replace the file with an equivalent copy, then write to its new handle.
+// Compare the file identity and timestamps as well as its bytes before publishing.
+async function indexVersion(file: string): Promise<string | null> {
+  const stat = await fs.lstat(file, { bigint: true }).catch(error => {
+    if (errorCode(error) !== 'ENOENT') throw error
+    return null
+  })
+  if (!stat) return null
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) fail('UNSAFE_FILE', '截图索引必须是普通文件')
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+}
+
+async function safeSteamRoot(root: string): Promise<string> {
   if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) fail('INVALID_PATH', '请选择有效的 Steam 安装目录')
   const absolute = path.resolve(root)
   const stat = await fs.lstat(absolute)
   if (!stat.isDirectory() || stat.isSymbolicLink()) fail('UNSAFE_PATH', 'Steam 目录不能是符号链接或重解析目录')
   if (path.resolve(await fs.realpath(absolute)).toLowerCase() !== absolute.toLowerCase()) fail('UNSAFE_PATH', 'Steam 目录不能通过重解析路径访问')
+  return absolute
+}
+
+export async function safeRoot(root: string): Promise<string> {
+  const absolute = await safeSteamRoot(root)
   await safeDirectory(absolute, ['userdata'], false)
   return absolute
 }
@@ -232,18 +252,28 @@ export class SteamScreenshotService {
 
   private async scan(requestedPath?: string): Promise<ScreenshotCatalog> {
     const warnings = new Set<ScreenshotWarning>()
-    const steamRunning = await this.options.isSteamRunning()
+    const steamRunning = await this.options.isSteamRunning().catch(() => false)
     if (steamRunning) warnings.add('STEAM_RUNNING')
     let root: string | undefined
     const candidates = requestedPath ? [requestedPath] : this.catalog.steamPath ? [this.catalog.steamPath] : await (this.options.findSteamPaths ?? findDefaultSteamPaths)()
     for (const candidate of candidates) {
-      try { root = await safeRoot(candidate); break } catch (error) { if (requestedPath) throw error }
+      try {
+        const directory = await safeSteamRoot(candidate)
+        try { await safeDirectory(directory, ['userdata'], false) }
+        catch (error) {
+          // Steam can accept live screenshots even when userdata is absent or inaccessible.
+          const exe = await fs.lstat(path.join(directory, 'steam.exe')).catch(() => null)
+          if (!exe?.isFile() || exe.isSymbolicLink()) throw error
+        }
+        root = directory
+        break
+      } catch (error) { if (requestedPath) throw error }
     }
     if (!root) {
       this.catalog = { steamPath: null, refreshedAt: this.now().toISOString(), steamRunning, users: [], games: [], warnings: ['STEAM_NOT_FOUND', ...warnings] }
       return this.getCatalog()
     }
-    const userdata = await safeDirectory(root, ['userdata'], false)
+    const userdata = path.join(root, 'userdata')
     let loginNames = new Map<string, Partial<ScreenshotUser>>()
     try {
       await safeDirectory(root, ['config'], false)
@@ -262,7 +292,10 @@ export class SteamScreenshotService {
         if (name && (previous.nameSource === 'fallback' || nameSource === 'manifest')) { previous.name = name; previous.nameSource = nameSource }
       }
     }
-    const dirs = (await fs.readdir(userdata, { withFileTypes: true })).filter(dir => dir.isDirectory() && !dir.isSymbolicLink() && isId(dir.name) && dir.name !== '0').slice(0, 500)
+    const dirs = await safeDirectory(root, ['userdata'], false)
+      .then(directory => fs.readdir(directory, { withFileTypes: true }))
+      .then(entries => entries.filter(dir => dir.isDirectory() && !dir.isSymbolicLink() && isId(dir.name) && dir.name !== '0').slice(0, 500))
+      .catch(() => { warnings.add('USER_METADATA_UNAVAILABLE'); return [] })
     for (const dir of dirs) {
       try {
         await safeDirectory(root, ['userdata', dir.name], false)
@@ -383,7 +416,9 @@ export class SteamScreenshotService {
 
   private validatePreparation(input: ScreenshotPrepareInput): QueuedImage[] {
     if (this.busy || this.adding || this.refreshPromise || this.disposed) fail('BUSY', '截图工具正忙，请稍后重试')
-    if (!input || !isId(input.userId) || input.userId === '0' || !isGameId(input.appId) || typeof input.steamPath !== 'string') fail('INVALID_INPUT', '请选择有效的 Steam 用户和游戏')
+    if (!input || !isGameId(input.appId) || typeof input.steamPath !== 'string') fail('INVALID_INPUT', '请选择有效的 Steam 目录和游戏')
+    const local = input.mode !== 'current-account'
+    if (local && (!isId(input.userId) || input.userId === '0')) fail('INVALID_INPUT', '请选择有效的 Steam 用户')
     if (!Number.isInteger(input.jpegQuality) || input.jpegQuality < 1 || input.jpegQuality > 100 || typeof input.resizeLargeImages !== 'boolean') fail('INVALID_INPUT', '图片质量或缩放选项不正确')
     if (input.restartSteam !== undefined && typeof input.restartSteam !== 'boolean') fail('INVALID_INPUT', 'Steam 重启选项无效')
     if (input.preferLive !== undefined && typeof input.preferLive !== 'boolean') fail('INVALID_INPUT', '免重启导入选项无效')
@@ -391,7 +426,7 @@ export class SteamScreenshotService {
     if (!Array.isArray(input.imageIds) || !input.imageIds.length || input.imageIds.length > MAX_QUEUE || new Set(input.imageIds).size !== input.imageIds.length || input.imageIds.some(id => typeof id !== 'string' || !this.images.has(id))) fail('INVALID_QUEUE', '截图队列已失效，请重新选择图片')
     const caption = input.caption ?? ''
     if (typeof caption !== 'string' || caption.length > 500 || /[\u0000-\u001f\u007f]/.test(caption)) fail('INVALID_CAPTION', '截图说明不能包含控制字符且最多 500 字')
-    if (input.steamPath !== this.catalog.steamPath || !this.catalog.users.some(user => user.id === input.userId)) fail('CATALOG_CHANGED', 'Steam 用户或目录已变化，请刷新后重试')
+    if (input.steamPath !== this.catalog.steamPath || (local && !this.catalog.users.some(user => user.id === input.userId))) fail('CATALOG_CHANGED', 'Steam 用户或目录已变化，请刷新后重试')
     const queued = input.imageIds.map(id => this.images.get(id)!)
     if (!input.resizeLargeImages && queued.some(image => image.view.resizeRequired)) fail('RESIZE_REQUIRED', '图片超过 Steam 截图尺寸限制，请启用自动缩放')
     return queued
@@ -399,15 +434,16 @@ export class SteamScreenshotService {
 
   async preflight(input: ScreenshotPrepareInput): Promise<void> {
     const queued = this.validatePreparation(input)
-    const root = await safeRoot(input.steamPath)
-    const user = await safeDirectory(root, ['userdata', input.userId], false)
-    const base = path.join(user, '760')
-    try {
-      await safeDirectory(root, ['userdata', input.userId, '760'], false)
-      const previous = await optionalFile(path.join(base, 'screenshots.vdf'))
-      appendScreenshotMetadata(previous === null ? null : decodeVdf(previous), input.appId, [])
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') throw error
+    const root = await safeSteamRoot(input.steamPath)
+    if (input.mode !== 'current-account') {
+      const user = await safeDirectory(root, ['userdata', input.userId], false)
+      try {
+        const base = await safeDirectory(user, ['760'], false)
+        const previous = await optionalFile(path.join(base, 'screenshots.vdf'))
+        appendScreenshotMetadata(previous === null ? null : decodeVdf(previous), input.appId, [])
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error
+      }
     }
     for (const image of queued) {
       if (digest(await regularFile(image.source, MAX_IMAGE_BYTES)) !== image.digest) fail('FILE_CHANGED', '选中的图片已被更改，请重新添加图片')
@@ -420,20 +456,22 @@ export class SteamScreenshotService {
       if (queued.some(image => image.view.importStatus === 'uncertain')) fail('LIVE_UNCERTAIN', '部分图片的上次导入结果尚待核对，不会再次提交；请先检查 Steam 本地截图库')
       return
     }
-    const blocked = await screenshotLiveUncertainDigests(this.liveLedgerDirectory, input.userId, input.appId)
+    const blocked = await screenshotLiveUncertainDigests(this.liveLedgerDirectory, input.mode === 'current-account' ? '' : input.userId, input.appId)
     let found = false
     for (const image of queued) {
       if (blocked.has(image.digest)) { image.view.importStatus = 'uncertain'; image.view.importReason = 'LIVE_PREVIOUS_UNCONFIRMED'; found = true }
       else { delete image.view.importStatus; delete image.view.importReason }
     }
-    if (found) fail('LIVE_UNCERTAIN', '同一账号和游戏存在这张图片的待核对导入记录，不会重复提交；请先检查 Steam 本地截图库')
+    if (found) fail('LIVE_UNCERTAIN', '此游戏存在这张图片的待核对导入记录，请先检查 Steam 本地截图库')
   }
 
   async stageForLive(input: ScreenshotPrepareInput, stageRoot: string): Promise<ScreenshotLiveStagedImage[]> {
+    if (input?.mode === 'local-account') fail('INVALID_MODE', '本地导入不能提交给 Steam 接口')
     const queued = this.validatePreparation(input)
     const staged: ScreenshotLiveStagedImage[] = []
     this.busy = true
     try {
+      await safeSteamRoot(input.steamPath)
       await this.assertNoLiveUncertain(input, queued)
       const directory = await safeScreenshotLiveDirectory(stageRoot)
       for (let index = 0; index < queued.length; index++) {
@@ -469,33 +507,11 @@ export class SteamScreenshotService {
     else if (status === 'uncertain') { image.view.importStatus = 'uncertain'; image.view.importReason = code }
   }
 
-  async listLiveScreenshotFiles(input: ScreenshotPrepareInput): Promise<string[]> {
-    const root = await safeRoot(input.steamPath)
-    let directory: string
-    try { directory = await safeDirectory(root, ['userdata', input.userId, '760', 'remote', input.appId, 'screenshots'], false) }
-    catch (error) { if (errorCode(error) === 'ENOENT') return []; throw error }
-    const entries = await fs.readdir(directory, { withFileTypes: true })
-    if (entries.length > 20000) fail('LIVE_UNAVAILABLE', '截图目录过大，暂未继续实时导入')
-    return entries.filter(entry => entry.isFile() && !entry.isSymbolicLink() && /\.jpe?g$/i.test(entry.name)).map(entry => path.join(directory, entry.name))
-  }
-
-  async findVerifiedLiveScreenshot(input: ScreenshotPrepareInput, previous: Set<string>, sha256: string): Promise<string | null> {
-    for (const file of await this.listLiveScreenshotFiles(input)) {
-      if (!previous.has(file) && digest(await regularFile(file, MAX_IMAGE_BYTES)) === sha256) return file
-    }
-    return null
-  }
-
   async prepare(input: ScreenshotPrepareInput): Promise<ScreenshotPrepareResult & { backupPath: string }> {
-    return this.prepareWithGuard(input)
-  }
-
-  async prepareInactive(input: ScreenshotPrepareInput, permit: ScreenshotInactivePermit): Promise<ScreenshotPrepareResult & { backupPath: string }> {
-    return this.prepareWithGuard(input, consumeScreenshotInactivePermit(permit, this, input))
-  }
-
-  private async prepareWithGuard(input: ScreenshotPrepareInput, assertInactive?: () => Promise<void>): Promise<ScreenshotPrepareResult & { backupPath: string }> {
+    if (input?.mode === 'current-account') fail('INVALID_MODE', '当前会话导入不能修改本地截图索引')
     const queued = this.validatePreparation(input)
+    // Keep the confirmed target and the queue stable across asynchronous conversions.
+    input = { ...input, imageIds: [...input.imageIds] }
     const caption = input.caption ?? ''
     this.busy = true
     let lock: Awaited<ReturnType<typeof fs.open>> | undefined
@@ -504,8 +520,14 @@ export class SteamScreenshotService {
     const published: { file: string; hash: string }[] = []
     let committed = false
     const assertWritable = async (): Promise<void> => {
-      if (assertInactive) await assertInactive()
-      else if (await this.options.isSteamRunning()) fail('STEAM_RUNNING', '请先完全退出 Steam 客户端，再准备截图，避免截图索引被覆盖')
+      // Only the explicit local mode opts in to editing a live library. Legacy direct
+      // callers without a mode retain their original offline-only contract.
+      if (input.mode === undefined && await this.options.isSteamRunning()) fail('STEAM_RUNNING', 'Steam 运行中，请选择指定账号本地导入')
+      if (lock && lockPath) {
+        const held = await lock.stat()
+        const current = await fs.lstat(lockPath).catch(() => null)
+        if (!current?.isFile() || current.isSymbolicLink() || current.dev !== held.dev || current.ino !== held.ino) metadataChanged()
+      }
     }
     try {
       await this.assertNoLiveUncertain(input, queued)
@@ -518,7 +540,9 @@ export class SteamScreenshotService {
       const token = randomUUID()
       stage = await safeDirectory(base, [`.xiaolan-screenshot-stage-${token}`], true)
       const vdfPath = path.join(base, 'screenshots.vdf')
+      const version = await indexVersion(vdfPath)
       const previous = await optionalFile(vdfPath)
+      if ((version === null) !== (previous === null) || await indexVersion(vdfPath) !== version) metadataChanged()
       const originalText = previous === null ? null : decodeVdf(previous)
       // Validate before touching existing screenshot directories.
       appendScreenshotMetadata(originalText, input.appId, [])
@@ -564,7 +588,8 @@ export class SteamScreenshotService {
       await safeDirectory(root, ['userdata', input.userId, '760', 'remote', input.appId, 'screenshots', 'thumbnails'], false)
       const sameMetadata = async () => {
         const current = await optionalFile(vdfPath)
-        if (current === null ? previous !== null : previous === null || digest(current) !== digest(previous)) fail('METADATA_CHANGED', 'Steam 截图索引已被其他程序修改，请刷新后重试')
+        if (current === null ? previous !== null : previous === null || !current.equals(previous)) metadataChanged()
+        if (await indexVersion(vdfPath) !== version) metadataChanged()
       }
       await sameMetadata()
       for (const file of staged) {
@@ -576,8 +601,16 @@ export class SteamScreenshotService {
       await assertWritable()
       if (this.disposed) fail('CLOSED', '截图工具已关闭')
       await safeDirectory(root, ['userdata', input.userId, '760', 'remote', input.appId, 'screenshots', 'thumbnails'], false)
+      await safeDirectory(base, [path.basename(stage)], false)
+      if (!(await regularFile(newVdf)).equals(Buffer.from(nextText))) metadataChanged()
       await sameMetadata()
-      await fs.rename(newVdf, vdfPath)
+      if (previous === null) {
+        // Do not overwrite the first index created by Steam between our read and publication.
+        try { await fs.link(newVdf, vdfPath) }
+        catch (error) { if (errorCode(error) === 'EEXIST') metadataChanged(); throw error }
+      } else {
+        await fs.rename(newVdf, vdfPath)
+      }
       committed = true
       for (const id of input.imageIds) this.images.delete(id)
       return { imported: metadata.length, files, backupPath, vdfPath }

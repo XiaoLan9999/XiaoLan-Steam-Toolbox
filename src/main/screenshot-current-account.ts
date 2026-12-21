@@ -35,7 +35,7 @@ function localPath(value: unknown): value is string {
     && !value.split(/[\\/]/).some(part => part === '.' || part === '..')
 }
 
-/** A hint for the screenshot picker only. Imports still verify the live Steam identity separately. */
+/** An optional suggestion for the local folder picker. Live import always targets the Steam session. */
 export async function detectScreenshotUser(catalog: ScreenshotCatalog, deps: Dependencies = {}): Promise<string | null> {
   if ((deps.platform ?? process.platform) !== 'win32' || !localPath(catalog.steamPath) || !catalog.users.length) return null
   const expected = win32.join(catalog.steamPath, 'steam.exe').toLowerCase()
