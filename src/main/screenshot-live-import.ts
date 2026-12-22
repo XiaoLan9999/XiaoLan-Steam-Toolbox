@@ -11,7 +11,9 @@ interface LedgerImage {
   imageId: string; name: string; sourceSha256: string; sha256: string; filename: string
   width: number; height: number; status: LedgerStatus; code?: string; handle?: number
 }
-interface Ledger { version: 1; id: string; createdAt: string; userId: string; appId: string; images: LedgerImage[] }
+type Ledger = { id: string; createdAt: string; appId: string; images: LedgerImage[] } &
+  ({ version: 1; userId: string } | { version: 2; target: 'steam-session' })
+const sessionDirectory = (root: string): string => path.join(root, 'current-session')
 export interface ScreenshotApiResult {
   status: 'confirmed' | 'rejected' | 'uncertain'; mayHaveSubmitted: boolean; code?: string; handle?: number; result?: number
 }
@@ -60,8 +62,10 @@ async function readLedger(file: string): Promise<Ledger> {
     }
     if ((await handle.read(Buffer.alloc(1), 0, 1, content.length)).bytesRead !== 0) throw failure()
     const value = JSON.parse(content.toString('utf8')) as Ledger
-    if (value?.version !== 1 || !idPattern.test(value.id) || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) ||
-        typeof value.userId !== 'string' || !/^[1-9]\d{0,9}$/.test(value.userId) || BigInt(value.userId) > 4_294_967_295n ||
+    const validTarget = value?.version === 1
+      ? typeof value.userId === 'string' && /^[1-9]\d{0,9}$/.test(value.userId) && BigInt(value.userId) <= 4_294_967_295n
+      : value?.version === 2 && value.target === 'steam-session' && !Object.hasOwn(value, 'userId')
+    if (!validTarget || !idPattern.test(value.id) || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) ||
         typeof value.appId !== 'string' || !/^[1-9]\d{0,9}$/.test(value.appId) || Number(value.appId) > 0xffffff ||
         !Array.isArray(value.images) || value.images.length > 100) throw failure()
     for (const image of value.images) {
@@ -75,6 +79,14 @@ async function readLedger(file: string): Promise<Ledger> {
 }
 
 export async function screenshotLiveUncertainDigests(directory: string, userId: string, appId: string): Promise<Set<string>> {
+  // Keep new rows outside the v1 reader's UUID folders so older builds can still
+  // use the same profile. A session-only submission has no inferred local user.
+  const blocked = await readUncertain(directory, userId, appId, 1)
+  for (const digest of await readUncertain(sessionDirectory(directory), userId, appId, 2)) blocked.add(digest)
+  return blocked
+}
+
+async function readUncertain(directory: string, userId: string, appId: string, version: Ledger['version']): Promise<Set<string>> {
   try { await safeScreenshotLiveDirectory(directory) } catch (error) { if (errno(error) === 'ENOENT') return new Set(); throw error instanceof DomainError ? error : failure() }
   try {
     const entries = await fs.readdir(directory, { withFileTypes: true })
@@ -93,8 +105,8 @@ export async function screenshotLiveUncertainDigests(directory: string, userId: 
         }
         throw error
       }
-      if (ledger.id !== entry.name) throw failure()
-      if (ledger.userId !== userId || ledger.appId !== appId) continue
+      if (ledger.id !== entry.name || ledger.version !== version) throw failure()
+      if (ledger.appId !== appId || ledger.version === 1 && userId && ledger.userId !== userId) continue
       for (const image of ledger.images) if (image.status === 'submitting' || image.status === 'uncertain') blocked.add(image.sourceSha256)
     }
     return blocked
@@ -177,6 +189,7 @@ export class ScreenshotLiveImport {
       finally { this.busy = false }
     }
     if (input.preferLive === false || (input.caption ?? '').trim() !== '' || !/^[1-9]\d{0,7}$/.test(input.appId) || Number(input.appId) > 0xffffff || input.appId === '480') return null
+    input = { ...input, mode: 'current-account', userId: '', restartSteam: false }
     this.busy = true
     let host: ScreenshotLiveHost | undefined
     let opened = false
@@ -186,7 +199,6 @@ export class ScreenshotLiveImport {
     let directory: string | undefined
     const cleanup = new Map<string, string>()
     const outcomes: ScreenshotImageOutcome[] = []
-    const files: string[] = []
     const completedImageIds: string[] = []
     let result: ScreenshotPrepareResult | undefined
     try {
@@ -194,33 +206,36 @@ export class ScreenshotLiveImport {
       this.options.progress('connecting-steam')
       let context: ScreenshotApiContext
       try { context = await this.options.discoverContext(input.steamPath, input.userId, input.appId) }
-      catch { return null }
-      const root = await safeScreenshotLiveDirectory(this.options.directory, true)
+      catch (error) {
+        if (error instanceof DomainError && error.code === 'SCREENSHOT_OTHER_GAME_RUNNING') throw error
+        return null
+      }
+      const root = await safeScreenshotLiveDirectory(sessionDirectory(this.options.directory), true)
       const id = randomUUID()
       directory = path.join(root, id)
       await fs.mkdir(directory)
       await safeScreenshotLiveDirectory(directory)
       const images = await this.options.service.stageForLive(input, directory)
       for (let index = 0; index < images.length; index++) cleanup.set(`${index}.jpg`, images[index]!.sha256)
-      ledger = { version: 1, id, createdAt: new Date().toISOString(), userId: input.userId, appId: input.appId,
+      ledger = { version: 2, id, createdAt: new Date().toISOString(), target: 'steam-session', appId: input.appId,
         images: images.map((image, index) => ({ imageId: image.imageId, name: image.name, sourceSha256: image.sourceSha256, sha256: image.sha256,
           filename: `${index}.jpg`, width: image.width, height: image.height, status: 'staged' })) }
       await saveLedger(directory, ledger)
       host = this.options.createHost()
       workerClosed = false
       try { await host.start(context, directory); opened = true }
-      catch {
+      catch (error) {
         try { await host.shutdown() }
         catch {
           this.unconfirmedHost = host
           this.recoveryCleanup = { directory, files: [...cleanup].map(([filename, sha256]) => ({ filename, sha256 })) }
-          throw new DomainError('SCREENSHOT_LIVE_SHUTDOWN_FAILED', '截图组件未确认退出，未转用重启导入；请关闭工具箱后重试')
+          throw new DomainError('SCREENSHOT_LIVE_SHUTDOWN_FAILED', '截图组件未确认退出，请关闭工具箱后重试')
         }
         workerClosed = true
         host = undefined
+        if (error instanceof DomainError && error.code === 'SCREENSHOT_OTHER_GAME_RUNNING') throw error
         return null
       }
-      const knownPaths = new Set(await this.options.service.listLiveScreenshotFiles(input))
       this.options.progress('importing-live')
       for (let index = 0; index < images.length; index++) {
         const image = images[index]!
@@ -234,11 +249,12 @@ export class ScreenshotLiveImport {
         catch { answer = { status: 'uncertain', mayHaveSubmitted: true, code: 'LIVE_RESULT_UNCONFIRMED' } }
         let status = answer.status
         let code = publicCode(answer.code, status === 'uncertain' ? 'LIVE_RESULT_UNCONFIRMED' : 'LIVE_API_REJECTED')
-        let verified: string | null = null
-        if (status === 'confirmed') {
-          try { verified = await this.options.service.findVerifiedLiveScreenshot(input, knownPaths, image.sha256) }
-          catch { /* A successful callback without a verified new file remains uncertain. */ }
-          if (!verified) { status = 'uncertain'; code = 'LIVE_FILE_UNCONFIRMED' }
+        // Steam's correlated ScreenshotReady_t with k_EResultOK confirms a local
+        // library addition. Searching a cached account directory can be wrong.
+        if (status === 'confirmed' && (!answer.mayHaveSubmitted || answer.result !== 1 ||
+            !Number.isSafeInteger(answer.handle) || answer.handle! <= 0 || answer.handle! > 0xffffffff)) {
+          status = 'uncertain'
+          code = 'LIVE_RESULT_UNCONFIRMED'
         }
         row.status = status
         if (status !== 'confirmed') row.code = code
@@ -251,16 +267,16 @@ export class ScreenshotLiveImport {
         }
         this.options.service.recordLiveOutcome(image.imageId, image.sourceSha256, status, status === 'confirmed' ? undefined : code)
         outcomes.push({ imageId: image.imageId, name: image.name, status, ...(status === 'confirmed' ? {} : { code }) })
-        if (status === 'confirmed' && verified) { knownPaths.add(verified); files.push(verified); completedImageIds.push(image.imageId) }
+        if (status === 'confirmed') completedImageIds.push(image.imageId)
         if (saved && status !== 'uncertain') cleanup.set(row.filename, row.sha256)
         if (status === 'uncertain') break
       }
       for (const image of images) if (!outcomes.some(outcome => outcome.imageId === image.imageId)) outcomes.push({ imageId: image.imageId, name: image.name, status: 'rejected', code: 'LIVE_NOT_SUBMITTED' })
-      result = this.result(input, outcomes, files, completedImageIds)
+      result = this.result(outcomes, completedImageIds)
       return result
     } catch (error) {
       if (!submitted) throw error
-      // Never allow a post-submission failure to enter automatic restart fallback.
+      // Never resubmit a request whose outcome is unknown.
       for (const row of ledger?.images ?? []) {
         if (outcomes.some(outcome => outcome.imageId === row.imageId)) continue
         const status = row.status === 'submitting' || row.status === 'uncertain' ? 'uncertain' : 'rejected'
@@ -268,7 +284,7 @@ export class ScreenshotLiveImport {
         if (status === 'uncertain') this.options.service.recordLiveOutcome(row.imageId, row.sourceSha256, status, code)
         outcomes.push({ imageId: row.imageId, name: row.name, status, code })
       }
-      result = this.result(input, outcomes, files, completedImageIds)
+      result = this.result(outcomes, completedImageIds)
       return result
     } finally {
       try {
@@ -278,7 +294,7 @@ export class ScreenshotLiveImport {
             this.unconfirmedHost = host
             if (directory) this.recoveryCleanup = { directory, files: [...cleanup].map(([filename, sha256]) => ({ filename, sha256 })) }
             if (result) result.warning = 'LIVE_WORKER_STOP_UNCONFIRMED'
-            if (!submitted) throw new DomainError('SCREENSHOT_LIVE_SHUTDOWN_FAILED', '截图组件未确认退出，未转用重启导入；请关闭工具箱后重试')
+            if (!submitted) throw new DomainError('SCREENSHOT_LIVE_SHUTDOWN_FAILED', '截图组件未确认退出，请关闭工具箱后重试')
           }
         }
       } finally {
@@ -288,8 +304,8 @@ export class ScreenshotLiveImport {
     }
   }
 
-  private result(input: ScreenshotPrepareInput, outcomes: ScreenshotImageOutcome[], files: string[], completedImageIds: string[]): ScreenshotPrepareResult {
-    return { imported: completedImageIds.length, files, backupPath: null, vdfPath: path.join(input.steamPath, 'userdata', input.userId, '760', 'screenshots.vdf'),
+  private result(outcomes: ScreenshotImageOutcome[], completedImageIds: string[]): ScreenshotPrepareResult {
+    return { imported: completedImageIds.length, files: [], backupPath: null, vdfPath: '',
       method: 'steam-api', outcomes, completedImageIds }
   }
 }

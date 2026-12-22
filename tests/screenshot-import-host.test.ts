@@ -38,7 +38,7 @@ function pe(): Buffer {
 describe('screenshot native host build and static safety', () => {
   it('pins the successful public-client screenshot ABI and only the reviewed DLL', () => {
     expect(profiles).toContain('253e0a11a4415b38c78a42f7bdd6ecc426455f06c1ba6453a48090df3142dbbc')
-    expect(code).toContain('args.Length == 9')
+    expect(code).toContain('args.Length == 8')
     expect(code).toContain('SteamPublicProfile.TrySelect(args[1], out b.Profile) && b.Profile.Supports("screenshots") && Hash(b.Dll) == b.Profile.Hash')
     expect(code).toContain('b.ValidateDll()')
     expect(code).toContain('Marshal.ReadIntPtr(instance) == Address(expected.VtableRva)')
@@ -54,11 +54,18 @@ describe('screenshot native host build and static safety', () => {
     expect(code).toContain('SteamPublicProfile.ConfigureArguments(args, true)')
   })
 
-  it('uses only local process environment and validates the exact owner, Steam instance, identity and license', () => {
+  it('uses only local process environment and validates the exact owner, Steam session, app and license', () => {
     expect(code).toContain('ProcessMatches(OwnerPid, OwnerStart, null)')
     expect(code).toContain('ProcessMatches(SteamPid, SteamStart, SteamExe)')
     expect(code).toContain('steamId(user, result) == result')
-    expect(code).toContain('Marshal.ReadInt64(result)) == binding.Expected')
+    expect(code).toContain('account.Observe(unchecked((ulong)Marshal.ReadInt64(result)))')
+    expect(code).toContain('Require(loggedOn(user), "NOT_LOGGED_ON")')
+    expect(code).toContain('Require(target == userHandle, "CALLBACK_USER_MISMATCH")')
+    expect(code).not.toContain('b.Expected')
+    const ready = code.split('\n').find(line => line.includes('output.Emit("ready"'))
+    expect(ready).toContain('{ "destination", "steam-client" }')
+    expect(ready).toContain('{ "protocol", 2 }')
+    expect(ready).not.toContain('steamId')
     expect(code).toContain('appId(utils) == binding.Target')
     expect(code).toContain('licensed(apps, binding.Target)')
     expect(code.match(/Environment\.SetEnvironmentVariable/g)).toHaveLength(4)
@@ -222,6 +229,21 @@ internal static class ScreenshotHostFixture
             Console.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "op", "fixture-summary" }, { "calls", identity.Calls }, { "disposed", identity.Disposed }, { "nativeSteamCalls", 0 } }));
             return identityStatus;
         }
+        if (args[0] == "session-pure")
+        {
+            ScreenshotImportHost.SessionAccount session = new ScreenshotImportHost.SessionAccount();
+            Dictionary<string, object> results = new Dictionary<string, object>();
+            ulong first = 76561197960265729UL;
+            session.Observe(first);
+            session.Observe(first);
+            try { session.Observe(first + 1); } catch (ScreenshotImportHost.Failure error) { results["changed"] = error.Code; }
+            try { session.Observe(0); } catch (ScreenshotImportHost.Failure error) { results["invalid"] = error.Code; }
+            try { session.Observe(first + UInt32.MaxValue); } catch (ScreenshotImportHost.Failure error) { results["overflow"] = error.Code; }
+            session.Observe(first);
+            new ScreenshotImportHost.SessionAccount().Observe(first + 1);
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "op", "fixture-summary" }, { "cases", results }, { "nativeSteamCalls", 0 }, { "disposed", true } }));
+            return 0;
+        }
         if (args[0] == "activity-pure")
         {
             List<uint> excessive = new List<uint>(); for (int index = 0; index < 4097; index++) excessive.Add(0);
@@ -286,6 +308,12 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(compiler))('compiled
     expect(result.summary.calls).toBe(2)
     expect(result.frames.some(frame => frame.op === 'identity')).toBe(false)
     expect(result.frames[0]).toMatchObject({ op: 'lifecycle', stage: 'cleanup' })
+  })
+  it('pins only the Steam-client session for this batch and rejects a mid-batch account change', () => {
+    const result = run('session-pure')
+    expect(result.status).toBe(0)
+    expect(result.summary.cases).toEqual({ changed: 'SESSION_CHANGED', invalid: 'NOT_LOGGED_ON', overflow: 'NOT_LOGGED_ON' })
+    expect(result.text).not.toContain('7656119')
   })
   it('allows only idle or the same target context through the pure activity gate', () => {
     const result = run('activity-pure')

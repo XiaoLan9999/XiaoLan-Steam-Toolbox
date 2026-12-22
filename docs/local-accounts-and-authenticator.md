@@ -7,13 +7,13 @@ It reads remembered account labels from the registered Steam installation's
 `config/loginusers.vdf`, including both modern `AutoLogin` and older selectors.
 It does not extract passwords, login tokens, SSFN files or mobile secrets.
 
-From 0.18.4, double-clicking an account or using Switch starts a forced client
-switch without another confirmation dialog. The toolbox first retires its own
-presence sessions, then terminates only the selected installation's verified
-Steam process and descendant steamwebhelper processes. It does not terminate
-game processes or Steam services. This can disconnect games and discard unsaved
-client state. Imports, ambiguous processes and unconfirmed exits still block
-configuration writes; screenshot restart behavior remains separate and normal.
+Double-clicking an account or using Switch starts the switch immediately.
+Both Switch and Add account ask the verified Steam client to exit with
+`-shutdown` if it is running. The toolbox waits up to 15 seconds for Steam
+and its web helpers to close. It never forces these processes to stop.
+If exit cannot be confirmed, the toolbox leaves the account selectors
+unchanged. Close Steam manually and try again. Save your game first because
+closing Steam can disconnect it. Screenshot imports leave the client running.
 
 After exit, it re-reads Steam's shutdown saves and changes only startup selectors:
 `AutoLogin`, `MostRecent`, the selected user's `AllowAutoLogin`, registry
@@ -52,22 +52,39 @@ The native picker passes the selected path only to the main process. The
 renderer never receives the file, path, shared secret, identity secret or
 session tokens. It receives labels and short-lived five-character codes only.
 
-Version 0.17 retained only identifiers and `shared_secret`. Version 0.18 asks
-for explicit native consent before retaining supported confirmation, device
-and recovery material in its encrypted v2 vault. Old v1 entries remain code-only;
-discarded fields cannot be reconstructed. Re-import the original maFile to add
-missing capabilities. Login access/refresh tokens and cookies from imported
-Session objects are always discarded.
-SteamID64 numeric JSON values are parsed without floating-point rounding.
-Duplicate replacement and local deletion require native confirmation. The
-original source maFile is never modified or deleted.
+Select **Import .maFile** and check the account in the Windows dialog.
+The toolbox saves the selected code key and supported confirmation, device
+and recovery fields as **plain text** only after confirmation. Imported
+login tokens, cookies and session data are discarded. A backup with no
+SteamID can supply a code, but a matching label cannot enable trade
+confirmations. Replacement and removal require confirmation.
 
-The vault is separately encrypted using Windows DPAPI through Electron
-safeStorage and atomically saved as `steam-authenticators.vault.json` in the
-toolbox data directory. No plaintext fallback is allowed. A different Windows
-user or computer may not decrypt this vault: keep the original maFiles privately
-and re-import them on the new machine. Normal database exports/imports and
-diagnostic reports do not include the vault or secrets.
+On Windows the new file is
+`%LOCALAPPDATA%\steam-friend-commenter\data\authenticators\authenticators.local.json`.
+An explicit `--user-data-dir` keeps the same subdirectory inside that profile.
+The directory and its files are restricted to the Windows user. Programs
+running as that user can still read the keys. Keep a separate private
+offline backup. Never share the file, put it in cloud storage or send it
+to support. A checksum detects accidental corruption. It does not protect
+against deliberate changes by someone with write access. Damaged local
+data is preserved and further writes stop. Ordinary database exports,
+diagnostics and settings sync exclude this library.
+
+Older `steam-authenticators.vault.json` and
+`steam-authenticators.recovered.vault.json` files remain unchanged.
+Readable legacy accounts stay visible by reference. Other accounts are
+never copied to plain text by importing or replacing one account.
+Removing a legacy reference hides it in this profile and preserves the
+original encrypted file. When Windows cannot decrypt an old file, use
+**Import .maFile** with your own backup for each missing account. Local
+imports continue to work without Windows decryption. Without a usable
+backup, try the original Windows account and device or use
+[Steam Support](https://help.steampowered.com/).
+
+The toolbox leaves source backups and Steam Guard unchanged. Pending
+enrollment data and confirmation safety records retain their previous
+encrypted storage. Saving an activated authenticator to the local library
+requires explicit consent.
 
 Codes follow Steam Guard's HMAC-SHA1, 30-second counter and five-character
 alphabet. Opening the page, importing or refreshing does not send secrets to

@@ -2,6 +2,17 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 const source = readFileSync(new URL('../src/main/index.ts', import.meta.url), 'utf8')
 describe('security-sensitive authenticator production boundaries', () => {
+  it('keeps local keys outside database and diagnostic exports and confirms plaintext imports in main', () => {
+    expect(source).toContain('localDirectory: authenticatorDirectory()')
+    expect(source).toContain("const isolatedProfile = app.commandLine.hasSwitch('user-data-dir')")
+    expect(source).toContain("assertStorageExportPath(selected.filePath, app.getPath('userData'), authenticatorDirectory())")
+    expect(source.match(/assertStorageExportPath\(destination, profile, authenticatorDirectory\(\)\)/g)).toHaveLength(3)
+    const handler = source.slice(source.indexOf("handle('authenticator:import'"), source.indexOf("handle('authenticator:remove'"))
+    expect(handler).toContain('明文导入')
+    expect(handler).toContain('preview.legacyUnavailable')
+    expect(handler).toContain('if (consent.response !== 1) return null')
+    expect(handler.indexOf('if (consent.response !== 1)')).toBeLessThan(handler.indexOf('confirmImport('))
+  })
   it('cancels confirmation leases on true hiding, never merely on native-dialog focus loss', () => {
     expect(source).toContain("artworkWindow.on('hide', invalidateConfirmationView)")
     expect(source).toContain("artworkWindow.on('minimize', invalidateConfirmationView)")

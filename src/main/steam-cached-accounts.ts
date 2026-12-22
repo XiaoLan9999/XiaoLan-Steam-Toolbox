@@ -100,6 +100,12 @@ async function regular(path: string, maximum = 4 * 1024 * 1024): Promise<FileRec
     return { path, bytes, digest: hash(bytes), ino: after.ino, dev: after.dev, mtimeMs: after.mtimeMs }
   } finally { await handle.close() }
 }
+// The shutdown request launches the installed Steam client. Apply the same
+// local-file checks as at restart, including the last displayed image digest.
+export async function checkSteamSwitchImage(executable: string, digest?: string): Promise<void> {
+  const image = await regular(executable, 64 * 1024 * 1024)
+  if (digest !== undefined && image.digest !== digest) throw error('STEAM_CACHE_CLIENT_CHANGED')
+}
 const decode = (value: Buffer): string => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value)
 async function matches(file: FileRecord, digest = file.digest): Promise<void> {
   const current = await regular(file.path, Math.max(4 * 1024 * 1024, file.bytes.length + 4096))
@@ -153,7 +159,7 @@ export interface SteamCachedAccountsOptions {
   cipher: Pick<SecretCipher, 'isAvailable' | 'encrypt'>
   recoveryPath: string
   readAutoLogin(): Promise<string | null>
-  writeAutoLogin(value: string | null): Promise<void>
+  writeAutoLogin(value: string | null, expected: string | null): Promise<void>
   launch(executable: string, accountName: string): Promise<void>
   launchChooser(executable: string): Promise<void>
   assertAvailable?(): void
@@ -179,7 +185,7 @@ export class SteamCachedAccountsService {
     // Dispatch first. Retire toolbox presence concurrently without allowing a
     // failure in either operation to release the switch lock ahead of the other.
     const [stop, cleanup] = await Promise.allSettled([
-      this.options.runtime.stopClient(root),
+      this.options.runtime.stopClient(root, this.cache?.exe.digest, () => this.closing),
       Promise.resolve().then(() => this.options.beforeSwitch?.())
     ])
     if (stop.status === 'rejected') throw stop.reason
@@ -324,10 +330,16 @@ export class SteamCachedAccountsService {
         await replace(patch.file, patch.bytes, patch.file.digest, ensureStopped)
         changed.push({ file: patch.file, digest: hash(patch.bytes) })
       }
-      await ensureStopped()
-      if (await this.options.readAutoLogin() !== originalAuto) throw error('STEAM_CACHE_CHANGED')
-      registryChanged = true
-      await this.options.writeAutoLogin(selected.accountName)
+      if (originalAuto !== selected.accountName) {
+        await ensureStopped()
+        registryChanged = true
+        try { await this.options.writeAutoLogin(selected.accountName, originalAuto) }
+        catch (failure) {
+          // A rejected comparison guarantees that this operation never wrote the selector.
+          if (failure instanceof DomainError && failure.code === 'STEAM_CACHE_CHANGED') registryChanged = false
+          throw failure
+        }
+      } else if (await this.options.readAutoLogin() !== originalAuto) throw error('STEAM_CACHE_CHANGED')
       await matches(current.exe); await ensureStopped()
       await this.options.launch(current.exe.path, selected.accountName)
       committed = true
@@ -341,7 +353,7 @@ export class SteamCachedAccountsService {
           if (registryChanged) {
             const current = await this.options.readAutoLogin()
             if (current !== selectedName && current !== originalAuto) throw error('STEAM_CACHE_CHANGED')
-            if (current === selectedName) await this.options.writeAutoLogin(originalAuto)
+            if (current === selectedName) await this.options.writeAutoLogin(originalAuto, selectedName)
           }
           for (const value of changed.reverse()) await replace(value.file, value.file.bytes, value.digest, ensureRecoveryStopped)
         } catch { restored = false }

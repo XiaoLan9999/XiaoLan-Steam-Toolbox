@@ -56,7 +56,7 @@ window.exercise = async () => {
     }); };
     const switchButton = index => document.querySelectorAll('.steam-account-card-actions > .primary')[index];
     check(reads === 1 && switches.length === 0, 'Mount must only read the list once');
-    check(document.querySelector('.steam-account-switch-help').tagName === 'DIV', 'Force-switch warning must not be hidden in a disclosure');
+    check(document.querySelector('.steam-account-switch-help').tagName === 'DIV', 'Steam exit guidance must not be hidden in a disclosure');
     const fast = document.querySelectorAll('.steam-account-card')[1].querySelectorAll('.steam-account-quick');
     await act(async () => { fast[1].click(); fast[1].click(); });
     check(quickActions.length === 1 && quickActions[0].action === 'userdata' && quickActions[0].steamId === accounts[1].steamId, 'userdata must open once for the selected card');
@@ -88,6 +88,7 @@ window.exercise = async () => {
       check(switches.length === 4 && reads === 3, 'Switch must dispatch within the first click, without another read');
     });
     check(switches.length === 4 && switches[3].revision === 'revision-D', 'Explicit keyboard-accessible switch control must remain usable');
+    check(document.querySelector('[role=status]')?.textContent.includes(language === 'en' ? 'Switching Steam accounts' : '正在切换 Steam 账号'), 'Switching must immediately replace the previous launch status');
     await act(async () => pending.resolve(structuredClone(current)));
     check(document.querySelectorAll('.steam-account-select')[0].getAttribute('aria-pressed') === 'true', 'Switching with a button must also select its account card');
     await act(async () => document.querySelectorAll('.steam-account-card')[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 400, clientY: 200 })));
@@ -103,8 +104,9 @@ window.exercise = async () => {
     check(document.documentElement.scrollWidth <= innerWidth, 'Populated cached-account layout overflow');
     const add = buttonWithText(addText);
     const warning = document.getElementById(add.getAttribute('aria-describedby'));
-    check(warning && warning.offsetWidth && warning.offsetHeight && warning.textContent.includes(language === 'en' ? 'restart' : '强制重启'), 'Before adding an account, the restart warning must be visible and linked to the button');
-    check(switchButton(0).getAttribute('aria-describedby') === warning.id && warning.textContent.includes(language === 'en' ? 'unsaved progress' : '未保存的进度'), 'Switch and Add must share a visible warning about unsaved progress');
+    check(warning && warning.offsetWidth && warning.offsetHeight && warning.textContent.includes(language === 'en' ? 'exit normally' : '正常退出'), 'Before adding an account, Steam exit guidance must be visible and linked to the button');
+    check(switchButton(0).getAttribute('aria-describedby') === warning.id && warning.textContent.includes(language === 'en' ? 'Save your game' : '保存游戏进度'), 'Switch and Add must share a visible reminder to save game progress');
+    check(document.body.textContent.includes(language === 'en' ? 'Confirm any prompts in Steam' : '请在客户端确认'), 'Users should know where to handle exit prompts');
     await act(async () => {
       add.click();
       check(opens.length === 1 && reads === 3, 'Add must dispatch within the first click, without another read');

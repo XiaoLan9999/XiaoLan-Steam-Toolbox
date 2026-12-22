@@ -2,7 +2,7 @@ import type { ArtworkSource } from './artwork-links'
 import type { ArtworkBounds, ArtworkBrowserState, ArtworkTool } from './artwork-browser'
 import type { ArtworkUploadDraft, ProfileBackgroundCatalog, ProfileBackgroundImage } from './profile-backgrounds'
 import type { UpdatePreferences, UpdateState } from './update-types'
-import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotImportPhase, ScreenshotPrepareInput, ScreenshotPrepareResult } from './steam-screenshots'
+import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotImportPhase, ScreenshotLibraryPage, ScreenshotLibraryQuery, ScreenshotLibrarySelection, ScreenshotPrepareInput, ScreenshotPrepareResult } from './steam-screenshots'
 import type { GameStatusApi, GameStatusSnapshot } from './game-status'
 import type { LocalAppSimulationApi, LocalAppSimulationSnapshot } from './local-app-simulation'
 import type { StatusCopyApi, StatusCopySnapshot } from './status-copy'
@@ -394,6 +394,11 @@ export interface SteamFriendCommenterApi {
   localAppSimulation?: LocalAppSimulationIpcApi
   statusCopy?: StatusCopyIpcApi
   getScreenshotCatalog(): Promise<IpcResult<ScreenshotCatalog>>
+  currentScreenshotUser(refreshedAt: string): Promise<IpcResult<string | null>>
+  listScreenshotLibrary(input: ScreenshotLibraryQuery): Promise<IpcResult<ScreenshotLibraryPage>>
+  previewLibraryScreenshot(input: ScreenshotLibrarySelection): Promise<IpcResult<string>>
+  openScreenshotLibraryFolder(input: ScreenshotLibraryQuery): Promise<IpcResult<void>>
+  queueLibraryScreenshots(input: ScreenshotLibrarySelection): Promise<IpcResult<ScreenshotImage[]>>
   refreshScreenshotCatalog(): Promise<IpcResult<ScreenshotCatalog>>
   chooseScreenshotSteamDirectory(): Promise<IpcResult<ScreenshotCatalog | null>>
   getScreenshotImages(): Promise<IpcResult<ScreenshotImage[]>>

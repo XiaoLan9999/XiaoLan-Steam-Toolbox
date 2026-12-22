@@ -1,8 +1,16 @@
 import { mkdirSync } from 'node:fs'
-import { posix, win32 } from 'node:path'
+import { join, posix, win32 } from 'node:path'
+import { homedir } from 'node:os'
 
 /** This is a storage identity, not a product/display name. Keep it stable across releases. */
 export const PROFILE_DIRECTORY_NAME = 'steam-friend-commenter'
+
+// Never redirect an isolated preview or test profile to the production key directory.
+export function localAuthenticatorDirectory(profile: string, isolated: boolean, localAppData = process.env.LOCALAPPDATA): string {
+  const base = isolated || process.platform !== 'win32' ? profile
+    : join(localAppData || join(homedir(), 'AppData', 'Local'), PROFILE_DIRECTORY_NAME)
+  return join(base, 'data', 'authenticators')
+}
 
 export interface ProfilePathApp {
   commandLine: { hasSwitch(name: string): boolean; getSwitchValue(name: string): string }

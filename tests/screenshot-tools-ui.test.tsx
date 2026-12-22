@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ScreenshotCatalog, ScreenshotGame, ScreenshotImage, ScreenshotPrepareResult } from '../src/shared/steam-screenshots'
 import { I18nProvider, type Language } from '../src/renderer/src/i18n'
 import {
-  ScreenshotImageQueue, ScreenshotImportConfirmation, ScreenshotImportProgress, ScreenshotModeChoice, ScreenshotPreparationResult, ScreenshotRestartChoice, ScreenshotToolsPanel,
+  ScreenshotImageQueue, ScreenshotImportConfirmation, ScreenshotImportProgress, ScreenshotModeChoice, ScreenshotPreparationResult, ScreenshotToolsPanel,
   filterScreenshotGames, mergeScreenshotImages, safeScreenshotPreview, screenshotErrorMessage,
   applyScreenshotImportResult, pendingScreenshotImages, screenshotPreparationReady, validScreenshotAppId, validScreenshotGameId
 } from '../src/renderer/src/components/ScreenshotToolsPanel'
@@ -37,9 +37,9 @@ describe('screenshot tool entry and local-only workflow', () => {
     const html = render(<ScreenshotToolsPanel visible runAction={async () => null} />)
     expect(html).toContain('更换目录')
     expect(html).toContain('刷新用户 / 游戏 / 状态')
-    expect(html).toContain('选择本地用户')
-    expect(html).toContain('名字与 ID 同时显示')
-    expect(html).toContain('与工具箱当前登录账号相互独立')
+    expect(html).not.toContain('id="screenshot-user"')
+    expect(html).toContain('Steam 客户端当前账号')
+    expect(html).not.toContain('尚未可靠核实')
     expect(html).toContain('搜索游戏名称或 AppID')
     expect(html).toContain('手动填写 AppID')
     expect(html).toContain('查名并使用')
@@ -54,17 +54,17 @@ describe('screenshot tool entry and local-only workflow', () => {
 
   it('clearly separates current-account API and selected-account local modes without automatic fallback', () => {
     const html = render(<ScreenshotToolsPanel visible runAction={async () => null} />)
-    expect(html).toContain('仅添加到本地截图库，不代表已上传')
+    expect(html).toContain('不会自动上传')
     expect(html).toContain('模式一：当前账号免重启导入')
     expect(html).toContain('模式二：指定账号本地导入')
     expect(html).toContain('两种模式互不自动切换')
-    expect(html).toContain('非当前账号本地导入始终不退出或重启 Steam')
-    expect(html).toContain('假游戏辅助进程和 Steam 截图接口')
+    expect(html).toContain('正在玩同一款游戏时也能导入')
+    expect(html).toContain('通过 Steam 截图接口')
     expect(html).not.toContain('screenshot-restart-choice')
     expect(html).not.toContain('优先免重启导入')
     expect(html).not.toContain('会阻止写入并提示先退出')
     expect(html).toContain('最后的云端上传由你在 Steam 客户端确认')
-    expect(html).toContain('非当前 Steam 账号直接导入，不退出 Steam')
+    expect(html).toContain('可继续玩其他游戏，无需退出 Steam')
   })
 
   it('fully translates its initial interface and keeps hidden panels non-visible', () => {
@@ -77,33 +77,30 @@ describe('screenshot tool entry and local-only workflow', () => {
   })
 })
 
-describe('screenshot restart consent and progress', () => {
+describe('screenshot local confirmation and progress', () => {
   const confirmation = { userName: 'Local Player', userId: '39734273', gameName: game.name, appId: game.appId,
-    imageCount: 2, quality: '95', mode: 'local-account' as const, restartSteam: true, ready: true, onCancel: nothing, onConfirm: nothing }
+    imageCount: 2, quality: '95', mode: 'local-account' as const, ready: true, onCancel: nothing, onConfirm: nothing }
 
-  it('keeps automatic restart a separate local-mode option, off by default and absent from Mode 1', () => {
-    const initial = render(<ScreenshotToolsPanel visible runAction={async () => null} />)
-    expect(initial).not.toContain('screenshot-restart-choice')
-    const manual = render(<ScreenshotRestartChoice checked={false} disabled={false} onChange={nothing} />)
-    expect(manual).not.toContain('checked=""')
-    expect(manual).toContain('独立选项，默认关闭')
-    expect(manual).toContain('非当前账号始终不退出、不重启')
-    const disabled = render(<ScreenshotRestartChoice checked disabled onChange={nothing} />, 'en')
-    expect(disabled).toMatch(/type="checkbox" disabled="" checked=""/)
-    expect(disabled).not.toMatch(/\p{Script=Han}/u)
+  it('does not offer an automatic restart in either mode', () => {
+    for (const mode of ['local-account', 'current-account'] as const) {
+      const html = render(<ScreenshotModeChoice value={mode} disabled={false} onChange={nothing} />)
+      expect(html).not.toContain('screenshot-restart-choice')
+      expect(html).not.toContain('自动退出并重启')
+    }
   })
 
-  it('puts the exit/import/restart sequence and interruption warning in the confirmation dialog before consent', () => {
+  it('names the selected library and explains backup and refresh before import', () => {
     const confirm = vi.fn()
     const cancel = vi.fn()
     const html = render(<ScreenshotImportConfirmation {...confirmation} onCancel={cancel} onConfirm={confirm} />)
     expect(html).toContain('role="alertdialog"')
     expect(html).toContain('aria-describedby="screenshot-confirm-note"')
     expect(html).toContain('模式二：指定账号本地导入')
-    expect(html).toContain('目标是非当前账号时，不退出、不重启 Steam')
-    expect(html).toContain('仅目标正是当前 Steam 账号时才会再次询问')
-    expect(html).toContain('非当前账号始终不触发')
-    expect(html).toContain('取消提示不会退出 Steam')
+    expect(html).toContain('将备份截图索引')
+    expect(html).toContain('不会关闭 Steam 或游戏')
+    expect(html).toContain('下次打开 Steam')
+    expect(html).not.toContain('核实本机 Steam 当前账号')
+    expect(html).toContain('ID 39734273')
     expect(html).toContain('返回检查')
     expect(html).toContain('Local Player')
     expect(html).toContain('AppID 730')
@@ -111,16 +108,11 @@ describe('screenshot restart consent and progress', () => {
     expect(cancel).not.toHaveBeenCalled()
   })
 
-  it('clearly distinguishes manual exit and translates all confirmation text', () => {
-    const manual = render(<ScreenshotImportConfirmation {...confirmation} restartSteam={false} />)
-    expect(manual).toContain('自动退出并重启已关闭')
-    expect(manual).toContain('若目标是当前 Steam 账号，请先手动完全退出 Steam')
-    expect(manual).toContain('非当前账号无需退出')
-    for (const restartSteam of [false, true]) {
-      const html = render(<ScreenshotImportConfirmation {...confirmation} restartSteam={restartSteam} ready={false} />, 'en')
-      expect(html).not.toMatch(/\p{Script=Han}/u)
-      expect(html).toMatch(/class="primary" disabled=""/)
-    }
+  it('translates local confirmations and disables submission when not ready', () => {
+    const html = render(<ScreenshotImportConfirmation {...confirmation} ready={false} />, 'en')
+    expect(html).toContain('Steam and games stay open')
+    expect(html).not.toMatch(/\p{Script=Han}/u)
+    expect(html).toMatch(/class="primary" disabled=""/)
   })
 
   it('escapes destination labels instead of interpreting external metadata', () => {
@@ -135,7 +127,7 @@ describe('screenshot restart consent and progress', () => {
     ['connecting-steam', '不退出客户端', 'without exiting the client'],
     ['importing-live', '免重启导入并逐张核实', 'Importing without restart'],
     ['closing-steam', '尚未写入截图', 'no screenshots have been written yet'],
-    ['importing', '请勿启动或切换 Steam 账号', 'Do not start or switch Steam accounts'],
+    ['importing', '请勿切换账号或关闭工具箱', 'Do not switch accounts or close the toolbox'],
     ['starting-steam', '正在重新打开 Steam', 'Reopening Steam']
   ] as const)('renders localized progress for %s without implying cloud upload', (phase, zh, en) => {
     const html = render(<ScreenshotImportProgress phase={phase} />)
@@ -154,14 +146,14 @@ describe('screenshot restart consent and progress', () => {
 
 describe('no-restart screenshot choice and duplicate prevention', () => {
   const confirmation = { userName: 'Local Player', userId: '39734273', gameName: game.name, appId: game.appId,
-    imageCount: 2, quality: '95', mode: 'current-account' as const, restartSteam: true, ready: true, onCancel: nothing, onConfirm: nothing }
+    imageCount: 2, quality: '95', mode: 'current-account' as const, ready: true, onCancel: nothing, onConfirm: nothing }
 
   it('selects the no-restart route by default and explains the active-account and game-context constraints', () => {
     const html = render(<ScreenshotToolsPanel visible runAction={async () => null} />)
     expect(html).toMatch(/type="radio"[^>]*name="screenshot-import-mode"[^>]*checked=""[^>]*value="current-account"/)
-    expect(html).toContain('只允许本机 Steam 当前登录账号')
-    expect(html).toContain('请先退出真实游戏与状态模拟')
-    expect(html).toContain('空说明')
+    expect(html).toContain('Steam 客户端当前账号')
+    expect(html).not.toContain('退出真实游戏')
+    expect(html).toContain('截图说明请留空')
     const selectedLocal = render(<ScreenshotModeChoice value="local-account" disabled={false} onChange={nothing} />)
     expect(selectedLocal).toMatch(/type="radio"[^>]*checked=""[^>]*value="local-account"/)
     expect(selectedLocal).not.toMatch(/type="radio"[^>]*checked=""[^>]*value="current-account"/)
@@ -170,20 +162,17 @@ describe('no-restart screenshot choice and duplicate prevention', () => {
     expect(english).not.toMatch(/\p{Script=Han}/u)
   })
 
-  it('does not grant automatic restart from the initial API confirmation', () => {
+  it('never treats a cached name or user ID as the live recipient', () => {
     const html = render(<ScreenshotImportConfirmation {...confirmation} />)
     expect(html).toContain('模式一：当前账号免重启导入')
-    expect(html).toContain('不会退出 Steam，也不会自动切换模式')
-    expect(html).toContain('选项在本模式不生效')
-    expect(html).not.toContain('再次询问')
-    expect(html).not.toContain('Steam 正在运行时，将退出并重新启动客户端')
-    const disabledFallback = render(<ScreenshotImportConfirmation {...confirmation} restartSteam={false} />)
-    expect(disabledFallback).toContain('不会退出 Steam，也不会自动切换模式')
-    expect(disabledFallback).not.toContain('重启兜底')
-    for (const restartSteam of [true, false]) {
-      const english = render(<ScreenshotImportConfirmation {...confirmation} restartSteam={restartSteam} />, 'en')
-      expect(english).not.toMatch(/\p{Script=Han}/u)
-    }
+    expect(html).toContain('Steam 客户端当前账号')
+    expect(html).toContain('正在运行的同款游戏可保持开启')
+    expect(html).not.toContain(confirmation.userName)
+    expect(html).not.toContain(confirmation.userId)
+    const english = render(<ScreenshotImportConfirmation {...confirmation} />, 'en')
+    expect(english).toContain('Current Steam session')
+    expect(english).not.toContain(confirmation.userId)
+    expect(english).not.toMatch(/\p{Script=Han}/u)
   })
 
   it('removes only confirmed images and retains uncertain and rejected images independently', () => {
@@ -228,6 +217,8 @@ describe('no-restart screenshot choice and duplicate prevention', () => {
     expect(html).toContain('直接在当前 Steam 中')
     expect(html).toContain('已确认导入')
     expect(html).not.toContain('原始索引备份')
+    expect(html).not.toContain('index.vdf')
+    expect(render(<ScreenshotPreparationResult result={{ ...result, vdfPath: '' }} />)).not.toContain('截图索引位置')
     expect(html).not.toContain('现在打开 Steam')
     expect(html).not.toContain('Steam 已重新启动')
     const en = render(<ScreenshotPreparationResult result={result} />, 'en')
@@ -367,10 +358,14 @@ describe('screenshot target validation and search', () => {
 
 describe('explicit screenshot mode constraints and activation', () => {
   const ready = { catalog: { ...catalog, steamRunning: true }, userId: '39734273', appId: '730', images: [image], quality: '95', resize: true, busy: false, caption: '' }
-  it('uses Mode 1 constraints when the mode is omitted and requires Steam to be running', () => {
+  it('allows Mode 1 independently of stale status, missing users and account hints', () => {
     expect(screenshotPreparationReady(ready)).toBe(true)
-    expect(screenshotPreparationReady({ ...ready, catalog })).toBe(false)
+    expect(screenshotPreparationReady({ ...ready, catalog })).toBe(true)
+    expect(screenshotPreparationReady({ ...ready, catalog: { ...catalog, users: [] }, userId: '' })).toBe(true)
+    expect(screenshotPreparationReady({ ...ready, mode: 'current-account', catalog, userId: 'missing' })).toBe(true)
     expect(screenshotPreparationReady({ ...ready, mode: 'local-account', catalog })).toBe(true)
+    expect(screenshotPreparationReady({ ...ready, mode: 'local-account', catalog, userId: '' })).toBe(false)
+    expect(screenshotPreparationReady({ ...ready, mode: 'current-account', catalog: { ...catalog, steamPath: null } })).toBe(false)
   })
   it.each([{ caption: 'A caption' }, { appId: '480' }, { appId: '16777216' }])('does not silently fallback from a Mode 1-incompatible request %j', change => {
     expect(screenshotPreparationReady({ ...ready, ...change, mode: 'current-account' })).toBe(false)
@@ -385,6 +380,30 @@ describe('explicit screenshot mode constraints and activation', () => {
     expect(html).not.toContain('screenshot-live-choice')
     expect(html).not.toContain('screenshot-restart-choice')
   })
+  it('notes a possible Steam refresh after a local write without claiming or requesting restart', () => {
+    const result: ScreenshotPrepareResult = { method: 'index', activation: 'after-steam-refresh', imported: 1, files: ['local.jpg'], backupPath: 'local-backup', vdfPath: 'index.vdf' }
+    const html = render(<ScreenshotPreparationResult result={result} />)
+    expect(html).toContain('若暂未显示')
+    expect(html).toContain('游戏结束后')
+    expect(html).toContain('local-backup')
+    expect(html).not.toContain('现在打开 Steam')
+    expect(html).not.toContain('Steam 已重新启动')
+    expect(render(<ScreenshotPreparationResult result={result} />, 'en')).not.toMatch(/\p{Script=Han}/u)
+  })
+
+  it.each(['GAME_ACTIVE', 'SCREENSHOT_OTHER_GAME_RUNNING', 'SCREENSHOT_STEAM_GAME_RUNNING'])('offers local mode without exiting a running game for %s', code => {
+    const zh = screenshotErrorMessage(code, value => value)
+    const en = screenshotErrorMessage(code, (_zh, value) => value)
+    expect(zh).toContain('模式二')
+    expect(zh).not.toContain('退出游戏')
+    expect(en).toContain('Mode 2')
+    const result: ScreenshotPrepareResult = { method: 'steam-api', imported: 0, files: [], backupPath: null, vdfPath: '', outcomes: [
+      { imageId: 'x', name: 'x.jpg', status: 'rejected', code }] }
+    const rendered = render(<ScreenshotPreparationResult result={result} />)
+    expect(rendered).toContain('模式二')
+    expect(rendered).not.toContain('Steam 已确认接收')
+  })
+
   it('reports a prepared inactive account as waiting for account switch, never as cloud upload or restart', () => {
     const result: ScreenshotPrepareResult = { method: 'index', activation: 'after-account-switch', imported: 1, files: ['local.jpg'], backupPath: 'local-backup', vdfPath: 'index.vdf' }
     const zh = render(<ScreenshotPreparationResult result={result} />)

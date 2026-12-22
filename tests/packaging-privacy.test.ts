@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -18,7 +20,7 @@ interface BuilderConfig {
 }
 
 const config = load(readFileSync(resolve(root, 'electron-builder.yml'), 'utf8')) as BuilderConfig
-const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { build?: unknown; main: string }
+const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { build?: unknown; main: string; scripts: Record<string, string> }
 
 function selected(path: string, patterns: string[]): boolean {
   const positive = patterns.filter(pattern => !pattern.startsWith('!'))
@@ -82,20 +84,50 @@ describe('packaging privacy boundary', () => {
     'accounts.json',
     'maFiles/fixture.maFile',
     'steam-authenticators.vault.json',
+    'steam-authenticators.recovered.vault.json',
+    'data/authenticators/authenticators.local.json',
+    'data/authenticators/.authenticator-fixture.tmp',
     'toolbox-cloud-session.bin',
     'toolbox-cloud-session.bin.fixture.tmp',
     'steam-account-switch.recovery.json',
+    'loginusers.vdf',
+    'config.vdf',
     '.env'
   ])('does not select private diagnostics or runtime data %s', path => {
     expect(selected(path, config.files)).toBe(false)
   })
 
-  it('copies only the reviewed logo and six production workers, never whole resource directories', () => {
+  it('ignores local authenticator files even outside data and rejects forced staging in the source audit', () => {
+    const parent = realpathSync(tmpdir()), prefix = 'sfc-local-privacy-'
+    const cwd = mkdtempSync(join(parent, prefix))
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)))
+    const options = { cwd, env, windowsHide: true, encoding: 'utf8' } as const
+    const files = ['copies/authenticators.local.json', 'copies/.authenticator-fixture.tmp']
+    try {
+      execFileSync('git', ['init', '--quiet'], options)
+      mkdirSync(join(cwd, 'scripts'))
+      mkdirSync(join(cwd, 'copies'))
+      for (const path of ['.gitignore', 'scripts/audit-source.mjs']) copyFileSync(join(root, path), join(cwd, path))
+      for (const path of files) writeFileSync(join(cwd, path), '{}')
+      expect(execFileSync('git', ['check-ignore', '--', ...files], options).trim().split(/\r?\n/)).toEqual(files)
+      execFileSync('git', ['add', '--force', '--', ...files], options)
+      const audit = spawnSync(process.execPath, ['scripts/audit-source.mjs'], options)
+      expect(audit.status).toBe(1)
+      for (const path of files) expect(audit.stderr).toContain(path)
+    } finally {
+      if (dirname(cwd) !== parent || !basename(cwd).startsWith(prefix) || realpathSync(cwd) !== cwd) throw new Error('Unsafe test cleanup')
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('does not build or package the retired Steam switch host even if an old output exists', () => {
+    expect(Object.values(manifest.scripts).join('\n')).not.toContain('steam-switch-host')
+    expect(selected('resources/steam-switch/steam-switch-host-x64.exe', config.files)).toBe(false)
+    expect(JSON.stringify(config.extraResources)).not.toContain('steam-switch')
+  })
+
+  it('copies only the reviewed logo and five production workers, never whole resource directories', () => {
     expect(config.extraResources).toEqual([{
-      from: 'resources/steam-switch',
-      to: 'steam-switch',
-      filter: ['steam-switch-host-x64.exe']
-    }, {
       from: 'resources/persona-lock',
       to: 'persona-lock',
       filter: ['persona-lock-host-x64.exe']
@@ -127,9 +159,6 @@ describe('packaging privacy boundary', () => {
     const persona = config.extraResources.find(resource => resource.to === 'persona-lock')!.filter!
     expect(selected('persona-lock-host-x64.exe', persona)).toBe(true)
     for (const file of ['persona-lock-host-test.exe', 'persona-native-rtti-static.json', 'state.sqlite3', 'Cookies', '.env']) expect(selected(file, persona)).toBe(false)
-    const switcher = config.extraResources.find(resource => resource.to === 'steam-switch')!.filter!
-    expect(selected('steam-switch-host-x64.exe', switcher)).toBe(true)
-    for (const file of ['steam-switch-host-test.exe', 'host-fixture.tmp.exe', 'steam-account-switch.recovery.json', 'loginusers.vdf', 'config.vdf', '.env']) expect(selected(file, switcher)).toBe(false)
     expect((config.win as { icon: string }).icon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).installerIcon).toBe('build/icon.ico')
     expect((config.nsis as { installerIcon: string; uninstallerIcon: string }).uninstallerIcon).toBe('build/icon.ico')

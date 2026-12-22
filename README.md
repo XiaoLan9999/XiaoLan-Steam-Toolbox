@@ -16,6 +16,12 @@ Windows 桌面端 Steam 工具箱，由 [XiaoLan9999](https://xiaolan9999.net) �
 
 Steam 社区留言仍需在工具箱内完成 Steam 网页登录，授权过期后可直接重新登录。桌面端会在绑定前向 Steam 核对网页会话的身份，工具箱账号服务不接收 Steam 登录凭据。服务器按工具箱账号和 SteamID 隔离名单，同一个 SteamID 在不同工具箱账号下也不会共享云端数据。绑定只用于选择同步资料，不能用于证明账号所有权、代替 Steam 登录或找回密码。自建服务器请先[升级同步服务](services/list-sync/README.md)。
 
+### 审阅版的 Steam 账号切换
+
+在「Steam 账号切换」页点「切换」或双击账号卡片即可开始。新增账号时，点「新增账号」，在 Steam 的账号选择页点「添加账号」。完成登录后回到工具箱点「刷新列表」。新增操作保留已有自动登录设置，Steam 网页会话仍须单独登录。
+
+请先保存游戏进度。两种操作都直接请求 Steam 正常退出，待退出后自动重新打开。Steam 未运行时直接启动。工具箱不再附带独立切号程序，不扫描游戏，也不弹出二次确认。实际用时取决于客户端退出和启动速度。如 Steam 正在同步，请等它完成。如弹出提示，请在 Steam 中确认。退出超时后，工具箱会停止本次操作，请手动退出 Steam 后重试。
+
 ### 审阅版的配置恢复与旧版名单同步
 
 修正版默认使用 `%APPDATA%\steam-friend-commenter`。先从托盘退出旧工具箱，再启动修正版，可在设置中核对当前数据目录。原库仍在时，设置、分组和黑名单会直接从原库读取。
@@ -39,7 +45,7 @@ Steam 社区留言仍需在工具箱内完成 Steam 网页登录，授权过期�
 
 ### 随 0.19.0 发布：快速切号与空子状态兼容
 
-- 账号卡片单击选择、双击直接切换，不再弹出额外确认；切号会强制结束所选安装目录内经过进程身份核对的 Steam 与其网页辅助进程，可能断开游戏或丢失未保存的客户端状态。不会结束游戏进程、其它安装目录的程序或 Steam 服务，截图重启模式不受此改动影响。
+- 账号卡片单击选择，双击直接切换，不再弹出额外确认。当前审阅版的退出方式见[审阅版的 Steam 账号切换](#审阅版的-steam-账号切换)。
 - 切号前停止工具箱自己的状态连接和维持，退出确认后才写入账号选择设置。保留账号归属、文件冲突、恢复记录与退出结果校验，不绕过 Steam 自身可能要求的密码／Steam Guard 验证。
 - 切换后返回新的列表版本，可继续切换而无需手动刷新；减少重复可执行文件读取，退出探测不再反复枚举游戏注册项。
 - 已识别游戏但公开富状态为空时，保留游戏名称、图标、AppID 和空快照，显示信息提示，不把空子状态误判成游戏未连接；不把游戏标题伪装成子状态，也不凭空开放未观察到的字段写入。
@@ -50,15 +56,13 @@ Steam 社区留言仍需在工具箱内完成 Steam 网页登录，授权过期�
 本次正式发布汇总此前 0.17.0–0.18.3 本地预览版的改动，继续沿用原有数据目录，不会因升级自动启动留言、模拟或交易确认。
 
 - **Steam 账号切换** 显示本机已缓存的账号，提供备注、资料链接、userdata 目录和快捷方式。点击「切换」或双击卡片即可切换账号。
-- **新增账号** 直接打开 Steam 的账号选择页。点「添加账号」，在 Steam 中完成登录，再回工具箱点「刷新列表」。此操作保留原来的自动登录设置，不会替你登录工具箱的 Steam 网页会话。
-- **两种操作都会立即请求强制重启 Steam**，即使正在游戏中也不拦截或二次确认。工具箱只结束当前用户的目标 Steam 客户端及其所属的网页助手，不主动结束游戏。游戏仍可能掉线，未保存的进度或云同步可能中断。旧客户端退出后才会写入切换选项并启动新客户端。
-- **本地手机令牌**：导入已有 `.maFile`，本机加密保存并显示 Steam Guard 验证码；可显式导出令牌备份、查看已有急救码，以及手动读取和逐项确认交易／市场上架。新增绑定向导属于实验功能，要求单独登录、保存急救码和备份、按 Steam 的邮件／短信步骤确认；这些安全操作尚未进行真实账号全流程实测。
+- **本地手机令牌**：导入已有 `.maFile`，确认后在当前 Windows 用户的 `%LOCALAPPDATA%\steam-friend-commenter\data\authenticators` 中明文保存并显示 Steam Guard 验证码。旧加密库不可读时可以直接重新导入自己的备份，不修改原件。同一用户运行的程序可读取密钥，请勿云同步或分享；可显式导出令牌备份、查看已有急救码，以及手动读取和逐项确认交易／市场上架。新增绑定向导属于实验功能，要求单独登录、保存急救码和备份、按 Steam 的邮件／短信步骤确认；这些安全操作尚未进行真实账号全流程实测。
 - **托盘与节能**：首次关闭可选择退出或驻留托盘并记住选择。窗口失去焦点、最小化或隐藏时减少动画、预览、头像加载和界面刷新，后台任务、保存进度和保活继续运行；不承诺固定内存下降或游戏帧率提升。
 - **本机模拟减负**：移除空闲时每 250 ms 的完整 Steam 接口校验与 25 ms 空转轮询，改为轻量存活检查和输入事件唤醒；外层监控改为每 15 秒进行不枚举游戏清单的身份读取。状态提交前的完整校验、5 秒保活和 15 秒失联保护保持不变，未宣称已经消除所有好友列表卡顿。
 - **界面与更新**：采用与工具箱配色一致的自定义标题栏，删除侧栏重复品牌及首页大段介绍，“欢迎首页”改为“欢迎”。线路测速和下载测速详情默认折叠，仍可展开；下载默认按试读吞吐选择最快有效线路，失败后自动尝试其它线路。
 - **文案交接**：增加静态界面文案目录提取脚本，按稳定编号、参数和源码位置整理双语文案；不读取用户数据库、昵称、留言、验证码或密钥。
 
-重要边界：睡觉状态的原生写入仍禁用，VR／Steam Deck 标识没有可用实现。普通 SQLite 数据导出不包含加密手机令牌库；跨电脑迁移令牌应先私密导出备份，不要将 `.maFile` 或急救资料作为诊断日志提交。更新清单使用固定 Ed25519 公钥校验，Windows EXE 仍未提供商业 Authenticode 代码签名。
+重要边界：睡觉状态的原生写入仍禁用，VR／Steam Deck 标识没有可用实现。普通 SQLite 数据导出不包含手机令牌库；跨电脑迁移令牌应先私密导出备份，不要将 `.maFile` 或急救资料作为诊断日志提交。更新清单使用固定 Ed25519 公钥校验，Windows EXE 仍未提供商业 Authenticode 代码签名。
 
 详细说明：[本地令牌与绑定流程](docs/authenticator-setup-zh.md) · [账号与数据保存](docs/local-accounts-and-authenticator.md) · [后台节能验证](docs/energy-saving-verification.md) · [本机模拟性能边界](docs/local-simulation-performance.md) · [本版发布说明](docs/releases/v0.18.3.md)
 
@@ -339,24 +343,26 @@ npm.cmd run dist
 
 ## Steam 截图工具
 
-侧栏的“Steam 截图工具”参考 [SteaScree](https://github.com/awthwathje/SteaScree) 的本地截图准备流程，使用独立 TypeScript 实现，不捆绑原 Qt 程序或复制其源码。无需在工具箱登录，也不需要启动游戏：选择本地 Steam 用户、目标游戏和图片，即可准备 Steam 能读取的 JPEG、缩略图及 `screenshots.vdf` 记录，最后从 Steam 客户端自行确认上传与可见性。详细实现及恢复说明见 [截图工具说明](docs/steam-screenshots.md)。
+默认使用 Steam 客户端当前会话，选择游戏和图片即可，无需选择本机账号。游戏运行中可以为同一款游戏传图。若在玩另一款游戏、需要填写说明或准备其他账号的截图，请选模式二，按昵称和 ID 指定本地图库。当前账号识别仅用于建议目录，识别失败时可以手选。
+
+点击「本机截图库」里的任一账号可浏览其本地截图、查看大图或打开文件夹。勾选同一游戏的图片并点击「加入待导入」即可加入队列。浏览不会切换 Steam 账号或改变导入目标。若希望由原账号发布，请切回原账号，在 Steam 截图管理器确认上传和可见性。详细实现及恢复说明见 [截图工具说明](docs/steam-screenshots.md)。
 
 1. 启动时自动读取一次 Steam 安装位置、`userdata`、登录用户名称、各游戏库清单和已有截图记录。可手动选择目录并记住，下次无需重新定位。
 2. 用户选项同时显示昵称、AccountID 与 SteamID64。游戏支持按名称 / AppID 搜索，已发现的非 Steam 64 位 GameID 也会保留，不要求玩家自己换算 ID。
 3. 缺失的游戏名称通过 Steam 官方 Store 域名查询；用户名称通过公开 Steam 资料补全。后台最多 3 个匿名请求，不携带登录令牌或 Cookie。启动与手动刷新会重新拉取，离线保留本地资料和名称缓存；查名失败仍可按有效 AppID 使用，不擅自替换为其它游戏。
 4. 添加 PNG / JPEG / WebP / BMP 图片，检查预览、目标用户 / 游戏、JPEG 质量及大图自动缩放。源图不修改；图片一次最多 100 张、单张 32 MiB，以限制内存占用，这与好友发送数量没有关系。
-5. **先完全退出 Steam 客户端**，再确认“备份并准备本地截图”。工具会再次检查进程、备份原始索引、同步写入新 JPEG 与缩略图，最后原子提交索引。处理失败不删除已有截图，也不会强行关闭 Steam。
-6. 启动 Steam，在该游戏的截图管理器中选择新图片，再自行确认云端上传。工具箱的“已准备”只表示本地文件已写好，不表示已经上传到 Steam Cloud。
+5. 模式一由 Steam 截图接口确认添加到当前会话的图库。模式二先备份原始索引，再写入 JPEG、缩略图和索引。检测到其他程序并发修改索引时会停止。两种模式都不会退出或重启 Steam。
+6. 在 Steam 截图管理器核对图片并确认上传和可见性。模式二写入后，Steam 可能要等切号或下次启动才显示新图，也可能用缓存重写索引。请先核对图库再重试。
 
 图片转换在不含应用 preload / Node API 的隔离内存窗口中进行，禁止访问网络。目标目录、索引、源图变化及符号链接会在写入前检查。原始索引和事务清单位于目标用户 `760/.xiaolan-screenshot-backups/`，需手动恢复时先退出 Steam 并备份当前索引。
 
 名称缓存和选中目录分别位于工具箱数据目录的 `screenshot-catalog-names.json` 与 `screenshot-preferences.json`；它们不是登录凭据，删除后可重新识别。图片队列只保存在内存中；准备完成的截图与原索引备份保存在 Steam 的 `userdata` 中，不属于工具箱 SQLite 导出文件。
 
-模式二若要写入正在被 Steam 使用的当前账号，可以先手动完全退出，或单独勾选“自动退出并重启 Steam”（默认关闭）。启用后还会弹出原生确认框，提示好友／聊天暂时断开；请先保存进度并退出游戏，停止模拟、锁定、状态复制及本机状态连接。只有确认后才正常请求 Steam 退出，不会强杀 Steam；60 秒未退出就停止且不写入。若导入已完成但重开失败，会单独提示不要重复导入。目标不是当前账号时，上述退出流程不会触发，即使勾选也不触发。
+如果接口不可用，请自行选择模式二。任一模式都不会自动转到另一种模式，避免重复导入。
 
-从 0.16.4 起，导入必须明确选择两种模式之一，默认模式一；不再使用“优先免重启失败后转重启”的联动逻辑。模式一仅处理当前 Steam 账号，模式二可为非当前账号先准备图库，等待以后自然切号生效。自动退出并重启仅是模式二针对当前账号的独立选项，默认关闭。截图导入防重记录保存在工具箱数据目录的 `screenshot-live-imports/`，不含源图片绝对路径或登录凭据；不确定结果会保留临时 JPEG。该目录与 Steam 的截图文件都不包含在 SQLite 导出中，迁移时需单独保留。
+截图防重复记录保存在工具箱数据目录的 `screenshot-live-imports/`。当前会话的记录不包含账号 ID、源图片绝对路径或登录凭据。结果未确认时会保留临时 JPEG。该目录与 Steam 的截图文件都不包含在 SQLite 导出中，迁移时需单独保留。
 
-**English:** Choose a local user and game, add images and select one of two explicit modes. Mode 1 is the default: it uses a local placeholder helper and Steam screenshot API for the currently signed-in Steam account, without restarting. Failure never selects Mode 2 automatically. Mode 2 writes the selected account's local library with a backup. A verified non-current account is prepared without exiting Steam; switch to that account later to see the images. If Mode 2 targets the current account, fully exit Steam manually or separately enable automatic exit/reopen, which defaults off and requires confirmation. That option never closes Steam for a non-current target. A successful import with failed reopening is reported separately to prevent duplicates. Review and confirm any cloud upload in Steam yourself; source images stay unchanged.
+**English**  Mode 1 adds images to the current Steam session, even while the selected game is running. Mode 2 writes to a selected local library with a backup and works while another game is running. Steam may refresh or rewrite its cached index later. Neither mode restarts Steam. Confirm the final upload and visibility in Steam.
 
 ## 账号状态检查
 

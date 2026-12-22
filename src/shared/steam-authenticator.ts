@@ -26,6 +26,12 @@ export interface SteamAuthenticatorEntry {
 export interface SteamAuthenticatorSnapshot {
   entries: SteamAuthenticatorEntry[]
   secretStorageAvailable: boolean
+  storage?: 'local' | 'legacy'
+  legacyUnavailable?: boolean
+  legacyPartial?: { skippedEntries: number; limitedBackups: number }
+  // A partial read must never be persisted over the original vault.
+  readOnly?: { skippedEntries: number; limitedBackups: number }
+  usingRecoveryVault?: boolean
   timeSource: SteamAuthenticatorTimeSource
   clockWarning: SteamAuthenticatorClockWarning
 }
@@ -35,11 +41,13 @@ export interface SteamAuthenticatorImportPreview {
   name: string
   steamId: string | null
   replacesId: string | null
+  requiresCodesOnlyConsent?: boolean
+  legacyUnavailable?: boolean
 }
 
 export interface SteamAuthenticatorApi {
   state(): Promise<SteamAuthenticatorSnapshot>
-  importFile(): Promise<SteamAuthenticatorSnapshot | null>
+  importFile(mode?: 'recover'): Promise<SteamAuthenticatorSnapshot | null>
   remove(input: { id: string }): Promise<SteamAuthenticatorSnapshot>
   syncTime(): Promise<SteamAuthenticatorSnapshot>
   copyCode(input: { id: string }): Promise<void>
